@@ -4,25 +4,32 @@ We run each query once before we time it, so that every engine starts warm.
 `clickhouse-local` 26.11.1 then ran Q9 of TPC-H SF 100 with another plan than the
 first time, and on a laptop that plan took twelve times as long. We wanted to know why.
 
-**Corrected on 25 December 2026. ClickHouse 26.12 still does it, but only in some sessions.** We
-had written here that it was gone, after one session on each of two machines. That was too few for
-something that comes and goes. In 5 of 26 sessions with 26.12.2 and 1 of 2 with 26.12.7 all timed
-runs of Q9 got the slow plan. A session is one process that runs Q9 once untimed and three times
-timed. The middle one of the three, for every session:
+**Corrected on 25 December 2026, and extended on 26 December.** We had written here that
+ClickHouse 26.12 no longer does this, after one session on each of two machines. That was too few for
+something that comes and goes. In 10 of our 56 sessions with 26.12, all timed runs of Q9 took much
+longer than in the others with the same files and threads: three to four and a half times as long on the
+server, and more on the mini-PC. A session is one process that
+runs Q9 once untimed and three times timed. The middle one of the three, for every session:
 
-| Machine, threads, files | Usual | Slow |
-| --- | ---: | ---: |
-| Server, 64, `v1`, 26.12.2 | 2.0, 2.0, 2.0 s | 5.7 s |
-| Server, 64, `v1`, 26.12.7 | 1.9 s | 5.7 s |
-| Server, 64, `v2`, 26.12.2 | 1.6, 1.6, 1.6 s | |
-| Server, 32, `v1`, 26.12.2 | 2.8, 2.9 s | |
-| Server, 32, `v2`, 26.12.2 | 2.1 s | 8.1, 8.1 s |
-| Server, 16, `v1`, 26.12.2 | 5.0 s | |
-| Server, 16, `v2`, 26.12.2 | 3.5, 3.5 s | |
-| Server, 8, `v1`, 26.12.2 | 9.3, 9.3 s | 31.6 s |
-| Server, 8, `v2`, 26.12.2 | 6.3, 6.4 s | |
-| Mini-PC, 12, `v1`, 26.12.2 | 9.2, 24.3 s | 142.4 s |
-| Mini-PC, 12, `v2`, 26.12.2 | 7.1, 22.4, 22.4 s | |
+| Machine, threads, files | 26.12.2.9, usual | 26.12.2.9, longer | 26.12.7.8, usual | 26.12.7.8, longer |
+| --- | ---: | ---: | ---: | ---: |
+| Server, 64, `v1` | 2.0, 2.0, 2.0 s | 5.7 s | 1.9, 1.9, 1.9, 2.0 s | 5.6, 5.7 s |
+| Server, 64, `v2` | 1.6, 1.6, 1.6 s | | 1.6, 1.6, 1.6 s | 5.3 s |
+| Server, 32, `v1` | 2.8, 2.9 s | | 2.8, 2.8 s | |
+| Server, 32, `v2` | 2.1 s | 8.1, 8.1 s | 2.1, 2.1 s | |
+| Server, 16, `v1` | 5.0 s | | 4.9, 4.9 s | 16.0 s |
+| Server, 16, `v2` | 3.5, 3.5 s | | 3.5, 3.6 s | |
+| Server, 8, `v1` | 9.3, 9.3 s | 31.6 s | 9.1, 9.2 s | |
+| Server, 8, `v2` | 6.3, 6.4 s | | 6.4, 6.4 s | 28.4 s |
+| Laptop, 18, `v1` | | | 3.4, 3.4, 3.5 s | |
+| Laptop, 18, `v2` | | | 2.5, 2.5, 2.5 s | |
+| Mini-PC, 12, `v1` | 9.2, 24.3 s | 142.4 s | | |
+| Mini-PC, 12, `v2` | 7.1, 22.4, 22.4 s | | | |
+
+These are observations from our machines. We did not record the plans of 26.12, so we do not know what
+differs in the longer sessions. In a first run, where ClickHouse has no sizes from an earlier one, Q9 took 6.8 s
+(`v1`) and 6.5 s (`v2`) with 26.12.7.8 at 64 threads in every round. So the remembered sizes usually make
+this query much faster, and in some sessions they do not.
 
 `q9-by-session.json` has all of them. On the mini-PC the files and the engine do not fit into the
 memory together, so the usual times differ there as well. We still run ClickHouse with its
