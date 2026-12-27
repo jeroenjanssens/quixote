@@ -36,7 +36,7 @@ about that on 24 December. Since 25 December we do, on our Linux machines.
 
 ## A smaller one at 8 threads
 
-The third of three sessions with the `v2` files at 8 threads took 104.8 s, and the others 98.9 s and 99.6 s. Q21 took 3.0 s longer than
+The first of three sessions with the `v2` files at 8 threads took 104.8 s, and the others 98.9 s and 99.6 s. Q21 took 3.0 s longer than
 the middle one of the three, Q18 1.7 s and Q09 0.5 s; every other query was within 0.1 s. So the same queries can differ
 between sessions at another thread count, too. `rounds.json` does not have these sessions. They are in the set of the server.
 
