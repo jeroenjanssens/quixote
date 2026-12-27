@@ -32,13 +32,31 @@ large hash tables or groups. In the longer session Q18 and Q21 used about a fift
 time, and all of them kept fewer cores busy: 18 instead of 42 in Q22.
 
 That could come from how the system hands out memory, for example large pages. We recorded nothing
-about that on 24 December. Since 25 December we do, on our Linux machines.
+about that on 24 December. Since 25 December we do, on our Linux machines, and the section below has what we saw.
 
-## A smaller one at 8 threads
+## Later sessions point to large memory pages
 
-The first of three sessions with the `v2` files at 8 threads took 104.8 s, and the others 98.9 s and 99.6 s. Q21 took 3.0 s longer than
-the middle one of the three, Q18 1.7 s and Q09 0.5 s; every other query was within 0.1 s. So the same queries can differ
-between sessions at another thread count, too. `rounds.json` does not have these sessions. They are in the set of the server.
+Since 25 December, 11:17 UTC, we count the large pages of 2 MB that the system hands out during a session (`thp_fault_alloc`
+in `large-pages.json` beside the results). These are all warm sessions of DataFusion on TPC-H SF 100 that have this count, and a
+second session beside them:
+
+| Files | Threads | Round | Total (s) | Q21 (s) | Q18 (s) | Large pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `v2` | 8 | 1 | 104.8 | 15.9 | 12.7 | 113,909 |
+| `v2` | 8 | 2 | 99.6 | 12.9 | 11.0 | 172,063 |
+| `v2` | 8 | 3 | 98.9 | 12.9 | 11.0 | 183,441 |
+| `v1` | 8 | 1 | 134.7 | 18.5 | 13.7 | 139,058 |
+| `v1` | 8 | 2 | 131.7 | 16.4 | 12.1 | 173,644 |
+| `v1` | 16 | 1 | 71.1 | 9.7 | 7.0 | 124,175 |
+| `v1` | 16 | 2 | 69.0 | 8.6 | 6.3 | 143,483 |
+| `v2` | 16 | 1 | 53.2 | 6.9 | 5.7 | 151,444 |
+| `v2` | 16 | 2 | 53.3 | 6.8 | 5.8 | 144,241 |
+
+Where the counts differ by more than a tenth, the session with fewer large pages took longer, and Q21 and Q18 most of all. These
+are the queries that were slow in the session with 64 threads. The system never failed to hand out a large page
+that was asked for (`thp_fault_fallback` is 0 everywhere).
+
+That fits, but it proves nothing: we changed nothing on purpose to test it, and we have no count for the session with 64 threads.
 
 ## What we do with it
 
