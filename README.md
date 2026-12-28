@@ -3,16 +3,22 @@
 Result files written by Quixote's benchmark harness. This branch has no code
 and shares no history with `main`. Nothing here is built, tested or shipped.
 
-Result files stay off `main` and off code branches. The charts on the
-benchmarks page are drawn from a checkout of this branch:
+Result files stay off `main` and off code branches. A script writes every number on the
+[benchmarks page](https://quixote.sh/benchmarks/) from a checkout of this branch:
 
 ```sh
 git fetch origin benchmark-data
 git worktree add build/benchmark-data benchmark-data
-uv run scripts/render_benchmark_charts.py
+uv run --no-sync python scripts/publish_benchmarks.py collect build/benchmark-data
+uv run --no-sync python scripts/publish_benchmarks.py write
 ```
 
 ## What is here
+
+**`sets/2026-12/` is what the benchmarks page shows:** three machines, each with a README. `published.toml` names the directories that
+count, and the script refuses the set if a round is missing or a result was changed. Every round in these directories counts, also the ones
+that we do not like. `older-results.json` lists the results beside them that do not count, such as those of an older version of an
+engine, with the reason for each. `reviews/` has the review of the settings.
 
 Every directory under `tpch/` is the output directory of one run of the
 harness, copied whole and never edited. Each `suite.json` records the source
