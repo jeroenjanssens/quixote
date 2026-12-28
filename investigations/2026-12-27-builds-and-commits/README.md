@@ -67,5 +67,8 @@ With `-O3` the newer compiler takes 9% less time. The package of 0.5.1 had the s
 | clang 17, with this file from clang 21 | 708 ms | 707 ms |
 | clang 21 | 705 ms | 703 ms |
 
+Each `suite.json` names the commit of the scripts that measured. In the two folders called `package` that is not the commit of the
+package, which we installed beside them.
+
 `mac-compilers.jsonl` and `mac-one-file.jsonl` have one line for each build and round, with the fastest and the median run of each query in
 milliseconds.
