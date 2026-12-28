@@ -18,5 +18,5 @@ says how we measured. Nothing in the result files is changed.
   newer releases came out, and we measured both engines again from the start. The files stay where they are, because the
   records beside them name them. [`older-results.json`](../../../older-results.json) lists each one. Two rounds that have only
   these versions are in `replaced/older-clickhouse-and-chdb`.
-- **`replaced/0.5.1-clickbench-without-times`.** Quixote 0.5.1 runs out of its memory limit in Q32 of ClickBench on this machine. Our scripts then
-  threw the times of the other 42 queries away. The scripts of 27 December keep them, so we measured ClickBench with 0.5.1 again.
+- **`release` has no times for ClickBench.** Quixote 0.5.1 runs out of its memory limit in Q32 of ClickBench on this machine, and our scripts of that day then
+  threw the times of the other 42 queries away. The benchmarks page does not show 0.5.1, so we did not repeat these rounds.
