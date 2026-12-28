@@ -71,6 +71,7 @@ than the others, with the count of large memory pages. `2026-12-27-quixote-0.5.1
 compares the wheels of both versions with 1, 8 and 128 threads, over both sets of files.
 `2026-12-27-builds-and-commits/` compares our own builds with the packages that users install,
 and the commit that we measured with the released code.
+`2026-12-28-clickbench-first-runs/` shows that first runs can take 6% longer on another day.
 
 `sweep/` and `rerun/` are history, not publishable results. They were
 recorded before the suite measured what other processes used during a run and
