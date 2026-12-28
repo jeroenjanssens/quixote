@@ -1,0 +1,669 @@
+{
+  "runs": [
+    {
+      "engine": "duckdb-metadata-cache",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v2/others-round-1/duckdb-metadata-cache-12t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb-metadata-cache"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-24T23:45:27Z",
+      "background_cpus_before": null,
+      "result": "duckdb-metadata-cache-12t-warm-session.json",
+      "sha256": "fb4103155b03642ac3e0ca9430c7bad35319887a5c448ce1733257779840b77a",
+      "wall_s": 16.377,
+      "disk_read_bytes": 4096,
+      "loadavg_before": [
+        8.68,
+        9.12,
+        9.52
+      ],
+      "loadavg_after": [
+        9.41,
+        9.27,
+        9.56
+      ],
+      "benchmark_cpu_s": 159.984,
+      "other_cpu_s": 0.571,
+      "shared": true,
+      "elapsed_s": 17.7
+    },
+    {
+      "engine": "clickhouse-local",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_clickhouse.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v2/others-round-1/clickhouse-local-12t-warm-session.tmp.json",
+        "--configuration",
+        "clickhouse-local"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-24T23:45:44Z",
+      "background_cpus_before": null,
+      "result": "clickhouse-local-12t-warm-session.json",
+      "sha256": "85107c950f6f52c42613eddf9312d45905de25db38e566bd5722114e3a857510",
+      "wall_s": 38.845,
+      "disk_read_bytes": 32768,
+      "loadavg_before": [
+        9.41,
+        9.27,
+        9.56
+      ],
+      "loadavg_after": [
+        13.59,
+        10.34,
+        9.91
+      ],
+      "benchmark_cpu_s": 360.695,
+      "other_cpu_s": 2.637,
+      "shared": true,
+      "elapsed_s": 46.2
+    },
+    {
+      "engine": "chdb",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_chdb.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v2/others-round-1/chdb-12t-warm-session.tmp.json",
+        "--configuration",
+        "chdb"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-24T23:46:30Z",
+      "background_cpus_before": null,
+      "result": "chdb-12t-warm-session.json",
+      "sha256": "e4589bbc920fc12042fc8250fd2ad36787aa00d7d38da98f7ecf2e1f26891a3d",
+      "wall_s": 44.605,
+      "disk_read_bytes": 126976,
+      "loadavg_before": [
+        13.59,
+        10.34,
+        9.91
+      ],
+      "loadavg_after": [
+        11.71,
+        10.66,
+        10.06
+      ],
+      "benchmark_cpu_s": 437.291,
+      "other_cpu_s": 0.503,
+      "shared": true,
+      "elapsed_s": 58.9
+    },
+    {
+      "engine": "datafusion-pushdown",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_datafusion.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v2/others-round-1/datafusion-pushdown-12t-warm-session.tmp.json",
+        "--configuration",
+        "datafusion-pushdown"
+      ],
+      "env": {
+        "TOKIO_WORKER_THREADS": "12"
+      },
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-24T23:47:29Z",
+      "background_cpus_before": null,
+      "result": "datafusion-pushdown-12t-warm-session.json",
+      "sha256": "b5728823cd05e2611e44aab2103393bc1a5e0812353c62ff779cd65f3deb2576",
+      "wall_s": 39.826,
+      "disk_read_bytes": 139264,
+      "loadavg_before": [
+        11.71,
+        10.66,
+        10.06
+      ],
+      "loadavg_after": [
+        11.35,
+        10.68,
+        10.1
+      ],
+      "benchmark_cpu_s": 380.648,
+      "other_cpu_s": 1.934,
+      "shared": true,
+      "elapsed_s": 47.2
+    },
+    {
+      "engine": "polars",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_polars.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v2/others-round-1/polars-12t-warm-session.tmp.json"
+      ],
+      "env": {
+        "POLARS_MAX_THREADS": "12"
+      },
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-24T23:48:17Z",
+      "background_cpus_before": null,
+      "result": "polars-12t-warm-session.json",
+      "sha256": "e59b2fc85766e6867eaf60f4aeab39dd24112d832153b087f1c920255d9d1afc",
+      "wall_s": 17.574,
+      "disk_read_bytes": 28672,
+      "loadavg_before": [
+        11.35,
+        10.68,
+        10.1
+      ],
+      "loadavg_after": [
+        11.68,
+        10.8,
+        10.15
+      ],
+      "benchmark_cpu_s": 182.686,
+      "other_cpu_s": 1.352,
+      "shared": true,
+      "elapsed_s": 19.1
+    },
+    {
+      "engine": "duckdb",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v2/others-round-1/duckdb-12t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-24T23:48:36Z",
+      "background_cpus_before": null,
+      "result": "duckdb-12t-warm-session.json",
+      "sha256": "b9a4f031981f00aa88045844a1fffebbff4fe2134836b9adf69c817a26dcd18f",
+      "wall_s": 17.857,
+      "disk_read_bytes": 0,
+      "loadavg_before": [
+        11.68,
+        10.8,
+        10.15
+      ],
+      "loadavg_after": [
+        13.43,
+        11.24,
+        10.31
+      ],
+      "benchmark_cpu_s": 163.114,
+      "other_cpu_s": 0.432,
+      "shared": true,
+      "elapsed_s": 19.2
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "10",
+  "dataset_sha256": "27eabec0df481ae3d5381a413d22e5ffb2b14a6de1d8940b5aed15ccc35a6090",
+  "files_sha256": "036ad6cdbec50b312768fdec035df4ef427fc2ef31564d410cb638d421bef56f",
+  "manifest_sha256": "24ad84cbd1cbff23c2f737cfc3036dada3fc0b9f4ae7ffd96a402ef47433b8ff",
+  "rewrite": {
+    "source_manifest_sha256": "bf4a0b0b067d82ace2a5493ebdfc76ae5e10bda4e1d1bb799c298996aa263782",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "3c77cb7fffa86fd74cc2f0a6d30da07fca7dd164",
+    "dirty": false
+  },
+  "host": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "visible_cpus": 24,
+    "python": "3.14.4"
+  },
+  "pin": "physical",
+  "numa_node": 0,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

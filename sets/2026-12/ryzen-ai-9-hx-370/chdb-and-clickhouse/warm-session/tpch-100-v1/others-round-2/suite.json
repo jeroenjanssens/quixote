@@ -1,0 +1,133 @@
+{
+  "runs": [
+    {
+      "engine": "chdb",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_chdb.py",
+        "--data-dir",
+        "build/tpch-data/sf100",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v1/others-round-2/chdb-12t-warm-session.tmp.json",
+        "--configuration",
+        "chdb"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-27T16:44:34Z",
+      "background_cpus_before": null,
+      "result": "chdb-12t-warm-session.json",
+      "sha256": "8d2ad65f2bd522073cc2bf729eefd34c84483fbc239a7e07d3903d7afd24a09a",
+      "wall_s": 1444.734,
+      "disk_read_bytes": 72026062848,
+      "loadavg_before": [
+        7.08,
+        6.61,
+        6.28
+      ],
+      "loadavg_after": [
+        7.43,
+        8.25,
+        7.83
+      ],
+      "benchmark_cpu_s": 6334.671,
+      "other_cpu_s": 73.27,
+      "shared": true,
+      "elapsed_s": 1521.3
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "100",
+  "dataset_sha256": "5e0089abd4ad187f5d5897f0d1c5b95bf4e1c398355247b53134bc253eb361f5",
+  "files_sha256": "8156004400ef7e3e5549d0a02855034f52da969cbcb67b30d254e6b59bbb40ef",
+  "manifest_sha256": "44ad16d6b6fc363b3e2bd607a73141eb3cb5f67b393f4b36018de64c1b778976",
+  "rewrite": null,
+  "source": {
+    "commit": "726266f92fd09baa9b140f05e3e4f7270f747e01",
+    "dirty": false
+  },
+  "host": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "visible_cpus": 24,
+    "python": "3.14.4"
+  },
+  "pin": "physical",
+  "numa_node": 0,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

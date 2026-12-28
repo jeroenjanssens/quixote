@@ -1,0 +1,150 @@
+{
+  "runs": [
+    {
+      "engine": "quixote-sql",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "benchmarks/tpch/eval.py",
+        "--data-dir",
+        "build/tpch-data/sf1-v2",
+        "--mode",
+        "benchmark",
+        "--require-all",
+        "--one-runtime",
+        "--threads",
+        "12",
+        "--io-threads",
+        "default",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-1-v2/release-round-4/quixote-sql-12t-warm-session.tmp.json",
+        "--memory-limit",
+        "default",
+        "--query-memory-limit",
+        "default",
+        "--build-dir",
+        "build/wheel/tpch-bench",
+        "--frontend",
+        "sql"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-25T10:08:28Z",
+      "background_cpus_before": null,
+      "result": "quixote-sql-12t-warm-session.json",
+      "sha256": "0e7eb1379d58463ddca1c7b68c3baba0989867e7f874519b4f2f2b507aa3be13",
+      "wall_s": 2.466,
+      "disk_read_bytes": 112951296,
+      "loadavg_before": [
+        7.6,
+        6.48,
+        6.69
+      ],
+      "loadavg_after": [
+        7.08,
+        6.39,
+        6.66
+      ],
+      "benchmark_cpu_s": 12.476,
+      "other_cpu_s": 0.128,
+      "shared": true,
+      "elapsed_s": 6.5
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "1",
+  "dataset_sha256": "2200b83829829fc101c148a0e516c3c5112a84a7e01b14fcd731c2c4817210ae",
+  "files_sha256": "2df191f81f56d986a75267de7086e69cbd8615559ba5e5ecd35de832a4be6634",
+  "manifest_sha256": "5b07dc7af599114ae0ccdabe3d379cc916f7c20ddb13ee08ced5ed40d65dcc93",
+  "rewrite": {
+    "source_manifest_sha256": "53821d0404aa39428ce89352ec387883ec3e7a18210621966e390230fe8bb164",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "a466c7f01eace6a3a5e4e373e658d081c9b679ea",
+    "dirty": false
+  },
+  "host": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "visible_cpus": 24,
+    "python": "3.14.4"
+  },
+  "pin": "physical",
+  "numa_node": 0,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

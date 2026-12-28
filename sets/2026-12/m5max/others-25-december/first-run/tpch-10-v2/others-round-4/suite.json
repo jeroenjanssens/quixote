@@ -1,0 +1,147 @@
+{
+  "runs": [
+    {
+      "engine": "chdb",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/first_run.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--queries",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/first-run/tpch-10-v2/others-round-4/chdb-18t-first-run.tmp.json",
+        "--",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_chdb.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "18",
+        "--configuration",
+        "chdb"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-25T18:20:35Z",
+      "background_cpus_before": null,
+      "result": "chdb-18t-first-run.json",
+      "sha256": "3efa74280635f9edf1646773c4d8dd84257e7bae7d475facf1cbddb3ffb086d9",
+      "wall_s": 78.84,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        10.9,
+        12.9,
+        13.76
+      ],
+      "loadavg_after": [
+        4.78,
+        10.17,
+        12.59
+      ],
+      "benchmark_cpu_s": 188.632,
+      "other_cpu_s": 53.86,
+      "shared": true,
+      "elapsed_s": 100.5
+    },
+    {
+      "engine": "clickhouse-local",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/first_run.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--queries",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/first-run/tpch-10-v2/others-round-4/clickhouse-local-18t-first-run.tmp.json",
+        "--",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_clickhouse.py",
+        "--data-dir",
+        "build/tpch-data/sf10-v2",
+        "--threads",
+        "18",
+        "--configuration",
+        "clickhouse-local"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-25T18:22:15Z",
+      "background_cpus_before": null,
+      "result": "clickhouse-local-18t-first-run.json",
+      "sha256": "9424979054d54430cb47a57ce2b89c064a3ea36205dfb502b924301b7a25aceb",
+      "wall_s": 52.627,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        4.78,
+        10.17,
+        12.59
+      ],
+      "loadavg_after": [
+        4.84,
+        9.12,
+        12.01
+      ],
+      "benchmark_cpu_s": 249.56,
+      "other_cpu_s": 43.49,
+      "shared": true,
+      "elapsed_s": 68.2
+    }
+  ],
+  "condition": "first-run",
+  "data_scale": "10",
+  "dataset_sha256": "c5fbdb7b3e6eaaaea096670a5822ac0d902d9b1a784d98193b93df454b8a97e9",
+  "files_sha256": "871b139cfb0a4f9dc4a90644ab476f87460e5307b9c429576682eeef5a89dd16",
+  "manifest_sha256": "357e352cc7bf0de65eab6201c3165956134ca33bd91b007657f8e105c700795f",
+  "rewrite": {
+    "source_manifest_sha256": "188d9ac4a78f977c97d3d7c344ab8e748b3d8a0f3d2ce7577591f799035508bd",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "726266f92fd09baa9b140f05e3e4f7270f747e01",
+    "dirty": false
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_model": "arm",
+    "visible_cpus": 18,
+    "python": "3.14.4"
+  },
+  "pin": "none",
+  "numa_node": null,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

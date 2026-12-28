@@ -1,0 +1,90 @@
+{
+  "runs": [
+    {
+      "engine": "quixote-sql-open",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "benchmarks/tpch/eval.py",
+        "--data-dir",
+        "build/tpch-data/sf10",
+        "--mode",
+        "benchmark",
+        "--require-all",
+        "--one-runtime",
+        "--threads",
+        "18",
+        "--io-threads",
+        "default",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-10-v1/main-round-4/quixote-sql-open-18t-warm-session.tmp.json",
+        "--memory-limit",
+        "default",
+        "--query-memory-limit",
+        "default",
+        "--build-dir",
+        "build/wheel/tpch-bench",
+        "--frontend",
+        "sql",
+        "--open-scans"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-27T17:54:53Z",
+      "background_cpus_before": null,
+      "result": "quixote-sql-open-18t-warm-session.json",
+      "sha256": "3cd3c5e1d53852f28e8d3ef40263ea206abfab5a0f64328d485107fb7e800d13",
+      "wall_s": 7.392,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        4.49,
+        7.05,
+        7.34
+      ],
+      "loadavg_after": [
+        6.33,
+        7.36,
+        7.45
+      ],
+      "benchmark_cpu_s": 112.198,
+      "other_cpu_s": 1.03,
+      "shared": true,
+      "elapsed_s": 14.8
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "10",
+  "dataset_sha256": "374c4177cfd3271454236f0cc05044bad3651521ffcc920657684ce7e40f8931",
+  "files_sha256": "66a868d0e8f8dae38c3a79f61c842276f5f03e88acb6e3496211ae76238fdba3",
+  "manifest_sha256": "188d9ac4a78f977c97d3d7c344ab8e748b3d8a0f3d2ce7577591f799035508bd",
+  "rewrite": null,
+  "source": {
+    "commit": "f403a6a86ff168418675f6b49e0a6686153afda2",
+    "dirty": false
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_model": "arm",
+    "visible_cpus": 18,
+    "python": "3.14.4"
+  },
+  "pin": "none",
+  "numa_node": null,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

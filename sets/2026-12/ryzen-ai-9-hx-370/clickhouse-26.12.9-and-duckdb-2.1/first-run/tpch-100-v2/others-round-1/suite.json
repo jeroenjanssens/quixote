@@ -1,0 +1,263 @@
+{
+  "runs": [
+    {
+      "engine": "duckdb-dev-metadata-cache",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/first_run.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--queries",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/first-run/tpch-100-v2/others-round-1/duckdb-dev-metadata-cache-12t-first-run.tmp.json",
+        "--",
+        "uv",
+        "run",
+        "--no-project",
+        "--with",
+        "duckdb==2.1.0.dev2612211253",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "12",
+        "--configuration",
+        "duckdb-dev-metadata-cache"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-28T05:52:04Z",
+      "background_cpus_before": null,
+      "result": "duckdb-dev-metadata-cache-12t-first-run.json",
+      "sha256": "646d40105b70fca6f1d6152de3416d3ac0973d4fe38e298d30255505abf79391",
+      "wall_s": 269.643,
+      "disk_read_bytes": 115445514240,
+      "loadavg_before": [
+        7.14,
+        7.05,
+        6.76
+      ],
+      "loadavg_after": [
+        6.7,
+        7.08,
+        6.85
+      ],
+      "benchmark_cpu_s": 1573.743,
+      "other_cpu_s": 25.879,
+      "shared": true,
+      "elapsed_s": 336.9
+    },
+    {
+      "engine": "clickhouse-local",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/first_run.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--queries",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/first-run/tpch-100-v2/others-round-1/clickhouse-local-12t-first-run.tmp.json",
+        "--",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_clickhouse.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "12",
+        "--configuration",
+        "clickhouse-local"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "~/quixote-bench/p4/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2026-12-28T05:57:41Z",
+      "background_cpus_before": null,
+      "result": "clickhouse-local-12t-first-run.json",
+      "sha256": "70b7ca60a2c41f400328c430378d463c607e66b78ec2093560e3b3fb710b9fed",
+      "wall_s": 2692.449,
+      "disk_read_bytes": 437667147776,
+      "loadavg_before": [
+        6.7,
+        7.08,
+        6.85
+      ],
+      "loadavg_after": [
+        4.24,
+        5.75,
+        5.47
+      ],
+      "benchmark_cpu_s": 9061.195,
+      "other_cpu_s": 146.598,
+      "shared": true,
+      "elapsed_s": 2898.4
+    }
+  ],
+  "condition": "first-run",
+  "data_scale": "100",
+  "dataset_sha256": "3c90924851e371de4673813cd0f222df18ce12bbb010b2b8c7be4110d1cf5fdb",
+  "files_sha256": "e3eb08f7fab553495b555c2bff34d31a39cb6ff88049547a28ace8c5ee76ea7a",
+  "manifest_sha256": "f7ac0b31a188b3796695425d92e481a64871b8c3870891345029a7ea338c2c73",
+  "rewrite": {
+    "source_manifest_sha256": "44ad16d6b6fc363b3e2bd607a73141eb3cb5f67b393f4b36018de64c1b778976",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "6e3c83ef9c6efa27151a7e7455057a80ca780a42",
+    "dirty": false
+  },
+  "host": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "visible_cpus": 24,
+    "python": "3.14.4"
+  },
+  "pin": "physical",
+  "numa_node": 0,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

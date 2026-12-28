@@ -1,0 +1,41 @@
+review = "reviews/2026-12-22-engine-settings.md"
+main = "f403a6a86ff168418675f6b49e0a6686153afda2"
+also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
+version = "0.6.0"
+machines = ["epyc-7763", "ryzen-ai-9-hx-370", "m5max"]
+older = "older-results.json"
+not_in_tables = ["chdb"]
+highest_threads_only = ["epyc-7763/duckdb-dev-metadata-cache"]
+fewer_threads_from = {"epyc-7763/clickhouse-local" = "26.12.7.8"}
+rounds = [
+  "sets/2026-12/epyc-7763/others",
+  "sets/2026-12/epyc-7763/chdb-and-clickhouse",
+  "sets/2026-12/epyc-7763/main",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1",
+  "sets/2026-12/ryzen-ai-9-hx-370/others",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse",
+  "sets/2026-12/ryzen-ai-9-hx-370/main",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1",
+  "sets/2026-12/epyc-7763/clickbench-first-runs-of-one-night",
+  "sets/2026-12/m5max/others",
+  "sets/2026-12/m5max/main",
+  "sets/2026-12/m5max/clickhouse-26.12.9-and-duckdb-2.1"
+]
+
+[[chart]]
+name = "tpch-sf100-warm-session-totals"
+kind = "totals"
+title = "TPC-H SF 100, total of 22 queries"
+at = [["tpch-100/epyc-7763/warm-session", 64]]
+
+[[chart]]
+name = "tpch-sf100-warm-session-scaling"
+kind = "scaling"
+title = "TPC-H SF 100 by thread count"
+at = [["tpch-100/epyc-7763/warm-session", 64]]
+
+[[chart]]
+name = "clickbench-warm-session-totals"
+kind = "totals"
+title = "ClickBench, total of 43 queries"
+at = [["clickbench/epyc-7763/warm-session", 64], ["clickbench/ryzen-ai-9-hx-370/warm-session", 12], ["clickbench/m5max/warm-session", 18]]
