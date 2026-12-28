@@ -17,6 +17,26 @@ ClickBench on the server (dual 64-core EPYC 7763, 64 threads on one socket), bot
 `4bed95e7` adds a limit for the work of planning (#1089, #1098) and repairs a wait without end (#1103). The raw results are in
 `server-commits/`.
 
+## The engine of the release
+
+`c7b0bd4e` has two more changes: a faster way to compute several quantiles (#1107), and the repair of a crash without memory (#1108). We compared it with `4bed95e7` in
+the same way, on the server at 64 threads:
+
+| Data | Rounds of each | `4bed95e7` | `c7b0bd4e` | Difference |
+| --- | ---: | ---: | ---: | ---: |
+| TPC-H SF 100, `v1` | 2 | 9.63 s | 9.63 s | +0.0% |
+| TPC-H SF 100, `v2` | 2 | 5.61 s | 5.64 s | +0.5% |
+| ClickBench, `v1` | 4 | 5.00 s | 5.00 s | +0.0% |
+| ClickBench, `v2` | 4 | 5.73 s | 5.76 s | +0.5% |
+
+Two queries took more than 5% longer with `c7b0bd4e` in every round:
+
+- **TPC-H Q2 on `v2`:** 104 and 103 ms, against 95 and 95 ms. In seven earlier sessions the older code had 100 to 111 ms, so this is within what we see from session to session.
+- **ClickBench Q23 on `v2`:** 127 to 140 ms, against 119 to 126 ms. In eleven earlier sessions the older code had 120 to 128 ms. So it may be about 5 ms slower. We do not know why, and the two
+  changes have nothing to do with this query.
+
+The raw results are in `server-release/`. A file that ends in `.failed.json` is from a session beside which another program was busy; we repeated it.
+
 ## Our build and the package on the server
 
 Two rounds of each at 64 threads. The package has GCC 14.2 and `-O3`:
