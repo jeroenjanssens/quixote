@@ -69,6 +69,8 @@ shows why an engine that learns from earlier runs can be slower the second time.
 `2026-12-26-datafusion-one-longer-session/` has the sessions of DataFusion that took longer
 than the others, with the count of large memory pages. `2026-12-27-quixote-0.5.1-and-0.6.0/`
 compares the wheels of both versions with 1, 8 and 128 threads, over both sets of files.
+`2026-12-27-builds-and-commits/` compares our own builds with the packages that users install,
+and the commit that we measured with the released code.
 
 `sweep/` and `rerun/` are history, not publishable results. They were
 recorded before the suite measured what other processes used during a run and

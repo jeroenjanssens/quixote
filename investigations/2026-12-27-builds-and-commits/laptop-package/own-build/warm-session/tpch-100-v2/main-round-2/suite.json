@@ -1,0 +1,94 @@
+{
+  "runs": [
+    {
+      "engine": "quixote-sql-open",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "benchmarks/tpch/eval.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--mode",
+        "benchmark",
+        "--require-all",
+        "--one-runtime",
+        "--threads",
+        "18",
+        "--io-threads",
+        "default",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/wheel/warm-session/tpch-100-v2/main-round-2/quixote-sql-open-18t-warm-session.tmp.json",
+        "--memory-limit",
+        "default",
+        "--query-memory-limit",
+        "default",
+        "--build-dir",
+        "build/wheel/tpch-bench",
+        "--frontend",
+        "sql",
+        "--open-scans"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-27T20:36:50Z",
+      "background_cpus_before": null,
+      "result": "quixote-sql-open-18t-warm-session.json",
+      "sha256": "da96d4487816e615c7ccc005bc4f0316dff51a644df1e8aab324210696d14c7c",
+      "wall_s": 44.473,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        11.29,
+        13.93,
+        14.26
+      ],
+      "loadavg_after": [
+        11.67,
+        13.63,
+        14.12
+      ],
+      "benchmark_cpu_s": 674.612,
+      "other_cpu_s": 10.72,
+      "shared": true,
+      "elapsed_s": 77.8
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "100",
+  "dataset_sha256": "29b11d9f40135671931671fdf97752639e93643ceaca39c4d2b95278092417a0",
+  "files_sha256": "7b7afb52c2982e39cc73b65e8696f899da85219ba32d15b681e7212a1b6a1b68",
+  "manifest_sha256": "71f6d45c0c4596088321a2202bcef3e4fe91ec61c87ae9e79b2fa9d7aa5cf9bc",
+  "rewrite": {
+    "source_manifest_sha256": "c1745e15c71269396749bad0dd961e7dc3e55d217ad37f0b88b7d03de2261e55",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "f403a6a86ff168418675f6b49e0a6686153afda2",
+    "dirty": false
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_model": "arm",
+    "visible_cpus": 18,
+    "python": "3.14.4"
+  },
+  "pin": "none",
+  "numa_node": null,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}
