@@ -1,11 +1,11 @@
-# Do our builds stand for the package, and for the release?
+# Do our builds stand for the package, and for later code?
 
 The benchmarks page shows Quixote 0.6.0 as a build of our own on the server and the mini-PC, made from commit `f403a6a8`,
-a little before the release. A user installs a package that our workflow built from the released code with another compiler.
+a few changes before the version was complete. A user installs a package that our workflow builds with another compiler.
 We compared them, to know what our numbers say about the package. All runs are warm sessions of Quixote SQL with opened scans, and the
 builds took turns. Each total is the sum of the median of all timed runs of each query.
 
-## The measured commit and the released code
+## The measured commit and a later one
 
 ClickBench on the server (dual 64-core EPYC 7763, 64 threads on one socket), both built with GCC 15.2 and `-O2`, three rounds of each:
 
