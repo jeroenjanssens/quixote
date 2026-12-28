@@ -1,6 +1,6 @@
 # The same engine takes longer in first runs on some days
 
-In a first run each query gets a new process. ClickHouse 26.12.9.19 took 5 to 7% longer than 26.12.7.8 for
+In a first run each query gets a new process. ClickHouse 26.12.9.19 took 6 to 7% longer than 26.12.7.8 for
 the first runs of ClickBench on our server (dual 64-core EPYC 7763, 64 threads on one socket). But we had
 measured the older version on 25 December 2026, and the newer one in the night to the 28th. So we ran both in that night,
 in turns, three rounds of each:
