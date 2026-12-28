@@ -6,8 +6,8 @@ says how we measured. Nothing in the result files is changed.
 | Directory | What it has | Measured (UTC) | Commit of the scripts |
 | --- | --- | --- | --- |
 | `others` | DataFusion 56.0.0, DuckDB 2.0.1, Polars 2.2.0 | 23 December 21:18 to 25 December 14:32 | `080dc570` |
-| `chdb-and-clickhouse` | ClickHouse 26.12.7.8, chDB 4.6.0 | 25 December 15:28 to 26 December 05:54 | `726266f9` |
-| `clickhouse-26.12.9-and-duckdb-2.1` | ClickHouse 26.12.9.19, DuckDB 2.1.0.dev2612211253 | 28 December 00:44 to 28 December 03:49 | `6e3c83ef` |
+| `chdb-and-clickhouse` | chDB 4.6.0 | 25 December 15:28 to 26 December 05:23 | `726266f9` |
+| `clickhouse-26.12.9-and-duckdb-2.1` | ClickHouse 26.12.9.19, DuckDB 2.1.0.dev2612211253 | 28 December 00:44 to 28 December 14:26 | `6e3c83ef` |
 | `release` | Quixote 0.5.1 | 23 December 20:41 to 26 December 16:10 | `f5ad8f21` |
 | `main` | Quixote 0.6.0, commit `f403a6a8` | 27 December 15:50 to 27 December 20:00 | `f403a6a8` |
 | `control` | DuckDB 2.0.1, again, to see whether the machine became faster or slower | 25 December 11:03 to 27 December 20:35 | `080dc570` |

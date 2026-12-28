@@ -5,3 +5,6 @@ Total of median seconds across passed queries (3 timed runs per query; all 43 qu
 | Threads | DuckDB development build (metadata cache) | ClickHouse local |
 | ---: | ---: | ---: |
 | 64 | 8.59 s (43/43) | 6.63 s (43/43) |
+| 32 | 11.02 s (43/43) | 7.12 s (43/43) |
+| 16 | 18.34 s (43/43) | 10.30 s (43/43) |
+| 8 | 33.87 s (43/43) | 18.20 s (43/43) |
