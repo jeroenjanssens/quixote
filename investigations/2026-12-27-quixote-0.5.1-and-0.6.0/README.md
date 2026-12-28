@@ -66,7 +66,7 @@ threads on both sockets with the memory spread over both.
   query 11 over `v2`, and ClickBench query 7 over `v1` (counted from 0).
 - **Small statements take longer to plan.** Five statements over tables of 1,000 rows take 419 instead of 366
   microseconds together with one thread. Planning takes 184 instead of 140.
-- **ClickBench query 35 with one thread** takes 9.4 instead of 0.7 GiB of memory and 3.8 instead of 2.4 s over `v1`. That
+- **ClickBench query 35 with one thread** takes 9.1 instead of 0.7 GiB of memory and 3.8 instead of 2.4 s over `v1`. That
   needs a very large memory limit, such as the 75 GiB here. In a separate test on another machine it did not happen with 20 GiB
   or less, nor with two or more threads.
 
