@@ -77,7 +77,7 @@ threads on both sockets with the memory spread over both.
 | `runs.jsonl` | query, version, thread count and round. `runs` has all timed runs; `peak_working_bytes` is the most memory that the queries of the runtime used. |
 | `rounds.jsonl` | round of a suite: how long it took, and how much other work ran on the same cores (`other_work_cores`, measured for half a second before the round). |
 | `small-statements.jsonl` | small statement, version, thread count and round, in microseconds. A round is the least of 40 medians of 60 runs. |
-| `compiler.jsonl` | as `runs.jsonl`, with 64 threads: the wheel of 0.6.0 against our own build of the same commit with GCC 15.2, which took about 1% less time. It is a control, and not in the table. |
+| `compiler.jsonl` | as `runs.jsonl`, with 64 threads: the wheel of 0.6.0 against our own build of the same commit with GCC 15.2 and `-O3`, which took about 1% less time. It is a control, and not in the table. |
 
 The measuring script wrote other field names, and the paths of the server. Both are replaced here. No measured value was
 changed.
