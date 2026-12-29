@@ -50,8 +50,9 @@ inline bool TransferAt(bool write, HANDLE file, uint64_t offset, void* data, DWO
   request.hEvent = ThreadEvent();
   *done = 0;
   if (!request.hEvent) return false;
-  const BOOL started = write ? WriteFile(file, data, size, nullptr, &request)
-                             : ReadFile(file, data, size, nullptr, &request);
+  // Qualified: quixote::detail has a class WriteFile of its own.
+  const BOOL started = write ? ::WriteFile(file, data, size, nullptr, &request)
+                             : ::ReadFile(file, data, size, nullptr, &request);
   DWORD error = started ? ERROR_SUCCESS : GetLastError();
   if (started || error == ERROR_IO_PENDING) {
     if (GetOverlappedResult(file, &request, done, TRUE)) return true;

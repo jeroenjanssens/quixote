@@ -210,12 +210,14 @@ std::shared_ptr<CsvInput> CsvInput::Open(const std::string& path) {
   }
   return std::make_shared<TextInput>(std::move(text), path);
 #else
-  Descriptor fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
+  // A descriptor of the process is duplicated, so that it goes on where it is, as standard input does.
+  const auto descriptor = DescriptorOf(path);
+  Descriptor fd(descriptor ? ::fcntl(*descriptor, F_DUPFD_CLOEXEC, 0) : ::open(path.c_str(), O_RDONLY | O_CLOEXEC));
   if (fd.value < 0) Fail(path);
   struct stat stat;
   if (::fstat(fd.value, &stat) < 0) Fail(path);
   if (S_ISDIR(stat.st_mode)) Fail(path, EISDIR);
-  if (S_ISREG(stat.st_mode) && !IsDescriptorPath(path)) return std::make_shared<FileInput>(path, FileInput::Describe(stat));
+  if (S_ISREG(stat.st_mode) && !descriptor) return std::make_shared<FileInput>(path, FileInput::Describe(stat));
   // Standard input, also from a regular file, a named pipe or a device: read it whole, once.
   std::string text;
   std::vector<char> buffer(1 << 16);

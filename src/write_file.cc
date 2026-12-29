@@ -282,14 +282,19 @@ class LocalWriteFile final : public WriteFile {
     if (fd_ < 0) FileFailed(path_, error);
     if (replaces) KeepPermissions(old);
   }
-  // Standard output, a device or a FIFO is written as it is: it cannot be renamed, and nothing replaces it. So is a
-  // path such as /dev/fd/1, whatever it leads to, because a name beside it would be in /dev. Without O_CREAT, so that
-  // a file that has just been removed is not made here.
+  // A device or a FIFO is written as it is: it cannot be renamed, and nothing replaces it. So is a descriptor of the
+  // process, such as /dev/stdout, whatever it leads to: it is duplicated, so that a regular file behind it goes on at
+  // its offset, and at its end if it appends. Without O_CREAT, so that a file that has just been removed is not made
+  // here.
   bool OpenDirectly() {
+    if (const auto descriptor = DescriptorOf(path_)) {
+      fd_ = Retry([&] { return ::fcntl(*descriptor, F_DUPFD_CLOEXEC, 0); });
+      if (fd_ < 0) FileFailed(path_);
+      direct_ = true;
+      return true;
+    }
     struct stat now;
-    const bool descriptor = IsDescriptorPath(path_);
-    if (!descriptor && (Retry([&] { return ::stat(path_.c_str(), &now); }) || S_ISREG(now.st_mode) || S_ISDIR(now.st_mode)))
-      return false;
+    if (Retry([&] { return ::stat(path_.c_str(), &now); }) || S_ISREG(now.st_mode) || S_ISDIR(now.st_mode)) return false;
     fd_ = Retry([&] { return ::open(path_.c_str(), O_WRONLY | O_CLOEXEC); });
     if (fd_ < 0) FileFailed(path_);
     direct_ = true;
