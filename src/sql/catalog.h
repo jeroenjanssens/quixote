@@ -18,6 +18,7 @@
 #include "quixote/sql.h"
 #include "quixote/value.h"
 #include "sink.h"
+#include "sql/file_write_options.h"
 #include "table_function.h"
 
 namespace quixote::detail {
@@ -69,8 +70,8 @@ struct FileFormatSqlHooks {
   // The last argument may be null. The format has to check that the files are still the same.
   std::function<Query(const Session&, const std::vector<std::string>&, const FileScanOptions&, const std::shared_ptr<const OpenedFiles>&)> scan;
   std::function<Schema(const Session&, const std::vector<std::string>&)> inspect;
-  std::function<SinkExecution(const Query&, const std::string&, std::string_view compression,
-                              std::optional<int> compression_level, bool overwrite, ExecutionOptions, const std::function<bool()>& cancelled)>
+  std::function<SinkExecution(const Query&, const std::string&, const FileWriteOptions&, ExecutionOptions,
+                              const std::function<bool()>& cancelled)>
       write;
 };
 

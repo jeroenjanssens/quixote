@@ -5,6 +5,7 @@
 
 #include "csv/csv_scan.h"
 #include "csv/options.h"
+#include "csv/write.h"
 #include "csv/text.h"
 #include "pipeline.h"
 #include "query.h"
@@ -212,6 +213,15 @@ void EnableCsvSql(Session& session) {
     return ScanCsv(s, paths, detail::csv::NamedCsvOptions(options.options, "read_csv"));
   };
   hooks.inspect = [](const Session& s, const std::vector<std::string>& paths) { return ScanCsv(s, paths).schema(); };
+  hooks.write = [](const Query& query, const std::string& path, const detail::FileWriteOptions& written,
+                   ExecutionOptions execution, const std::function<bool()>& cancelled) {
+    CsvWriteOptions options;
+    options.overwrite = written.overwrite;
+    if (written.delimiter) options.delim = *written.delimiter;
+    if (written.header) options.header = *written.header;
+    return detail::csv::StartWrite(query, detail::OpenWriteFile(path, options.overwrite, cancelled, detail::kCsvFile),
+                                   options, execution);
+  };
   detail::CatalogAccess::SetFormatHooks(session, "csv", std::move(hooks));
 }
 

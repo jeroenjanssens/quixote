@@ -13,7 +13,7 @@ WRONG = {
     "FORMAT ''": "expected a name for FORMAT, got ''", "COMPRESSION_LEVEL 23": "the compression level must be from 1 to 22", "COMPRESSION_LEVEL 0, COMPRESSION zstd": "the compression level must be from 1 to 22",
     "COMPRESSION_LEVEL 3, COMPRESSION snappy": "only zstd has a compression level", "COMPRESSION none, COMPRESSION_LEVEL 3": "only zstd has a compression level",
     "COMPRESSION zstd, FORMAT vortex": "Vortex files do not take a COPY compression option", "FORMAT vortex, COMPRESSION_LEVEL 3": "Vortex files do not take a COPY compression option"}
-UNKNOWN = {"FORMAT csv": "COPY only supports FORMAT PARQUET or FORMAT VORTEX", "OVERWRITTEN true": "unsupported COPY option: overwritten", "FILENAME 5": "unsupported COPY option: filename"}
+UNKNOWN = {"FORMAT json": "COPY supports FORMAT PARQUET, CSV or VORTEX", "OVERWRITTEN true": "unsupported COPY option: overwritten", "FILENAME 5": "unsupported COPY option: filename"}
 
 
 def options(file):

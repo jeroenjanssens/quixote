@@ -442,9 +442,19 @@ when pass 2 is done with them and no lease from the previous chunk remains.
 
 ## Writing
 
-The CSV writer is a `QuerySink`. Its preparation contexts format batches in
-parallel, and the ordered I/O context writes them in the query's order as they
-come. No context does per-row work while it holds a lock.
+The CSV writer is a `QuerySink`. Its preparation contexts format slices of
+batches in parallel, and the ordered I/O context writes them in the query's
+order as they come. A context takes the next slice under the writer's lock, which
+numbers it, and formats it outside of the lock. No context does per-row work
+while it holds a lock.
+
+A slice has about 256 KiB of text, or a sixteenth of the query's memory if that
+is less, so that a large batch never needs all of its text at once. The text
+that is formatted and not yet written, and the slices being formatted, stay
+within a quarter of the query's memory; one slice is always taken when nothing
+waits to be written, so a write goes on with any memory that holds one. Until a
+row has been formatted its length is unknown, so the first slice has 1,024 rows
+and is formatted alone.
 
 - The header is written first, also when the result has no rows.
 - Text is quoted when it holds the delimiter, a quote, `\r` or `\n`, or starts
@@ -454,20 +464,24 @@ come. No context does per-row work while it holds a lock.
 - `DOUBLE` and `REAL` use the shortest digits that read back as the same value,
   with `.0` on an integral value (`7.0`), as Quixote casts them to text. NaN and
   the infinities are `nan`, `inf` and `-inf`.
-- Integers, decimals, booleans, dates, times and timestamps are written as
-  Quixote casts them to text.
+- Integers, decimals, booleans, dates, times, timestamps and BLOBs are written
+  as Quixote casts them to text.
 - A struct, list or map column is an error that names the column.
 
-What reads back unchanged: with the schema given to the reader
-(`types={...}`) and `allow_quoted_nulls=false`, every column of a type above.
-Without the schema, a text that looks like a number, date or boolean, or like
-a NULL token, is read with that type, `DECIMAL` and `REAL` read back as
-`DOUBLE`, and an empty text reads back as NULL.
+What reads back unchanged: with the types given to the reader (`types={...}`)
+and `allow_quoted_nulls=false`, every column of a type that the reader reads.
+`DECIMAL` and `REAL` read back as `DOUBLE`, with the same digits. Without the
+types, a text that looks like a number, date or boolean, or like a NULL token,
+is read with that type, and an empty text reads back as NULL.
 
 A file is written to a temporary name and renamed when the query succeeds, as
 Parquet files are. Standard output, a device or a FIFO is written directly and
-in order, with no temporary file and no buffering of the whole result. The
-code that writes files moves from the Parquet library into the core for this.
+in order, with no temporary file and no buffering of the whole result, and gets
+what was written before an error. A descriptor of the process, such as
+`/dev/stdout` or `/dev/fd/3`, is duplicated rather than opened again: on Linux,
+opening it again would start a regular file behind it at offset 0 and drop
+`O_APPEND`. The code that writes files moved from the Parquet library into the
+core for this. Parquet still replaces a FIFO with a file.
 
 ## SQL
 
@@ -486,7 +500,9 @@ code that writes files moves from the Parquet library into the core for this.
   values, with the same code for Python's `scan_csv`, so both say the same.
   Registering a CSV file as a catalog table is left for later; until then
   `CREATE VIEW ... AS SELECT * FROM read_csv(...)` sniffs at each statement.
-- `COPY ... TO 'file.csv' (FORMAT CSV, HEADER true, DELIMITER ',')`.
+- `COPY ... TO 'file.csv' (FORMAT CSV, HEADER true, DELIMITER ',')`. `DELIM`
+  and `SEP` are other names of `DELIMITER`, and `'\t'` is a tab. Unlike DuckDB,
+  the delimiter is one character, and `COMPRESSION` is refused.
 - A quoted path in `FROM` chooses its format by its content first: `PAR1` at
   the start is Parquet, and `1f 8b` at the start is gzip (read as CSV).
   Otherwise `.csv`, `.tsv` and `.txt` are CSV (the sniffer finds the tab of a

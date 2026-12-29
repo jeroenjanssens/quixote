@@ -1,0 +1,160 @@
+# COPY ... TO a CSV file, read back by Quixote. What it reads back is what was written.
+
+statement ok
+CREATE TABLE texts (i BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO texts VALUES (1, 'plain'), (2, 'x,y'), (3, 'q"q'), (4, 'a' || chr(10) || 'b'), (5, 'c' || chr(13) || 'd'), (6, ''), (7, NULL), (8, ' lead'), (9, 'trail ')
+
+statement ok
+COPY texts TO '${folder}/texts.csv' (FORMAT CSV)
+
+# A quote, a delimiter and a line break are quoted, NULL is an empty field and an empty text is "".
+query
+SELECT i, s, s IS NULL AS missing, length(s) AS n FROM read_csv('${folder}/texts.csv', types = {'s': 'VARCHAR'}, allow_quoted_nulls = false) ORDER BY i
+----
+i int64  s utf8    missing boolean  n int64
+1        plain     false            5
+2        x,y       false            3
+3        "q\"q"    false            3
+4        "a\nb"    false            3
+5        "c\x0dd"  false            3
+6        ""        false            0
+7        NULL      true             NULL
+8        " lead"   false            5
+9        "trail "  false            6
+
+# Each value is written as a cast to text writes it.
+statement ok
+COPY (SELECT 1 AS i, -9223372036854775808 AS big, 7.0::DOUBLE AS d, -0.0::DOUBLE AS z, 'nan'::DOUBLE AS nan, 'inf'::DOUBLE AS inf, '-inf'::DOUBLE AS ninf, 0.1::DOUBLE AS tenth, 1e300 AS huge, 0.1::REAL AS r, 1.50::DECIMAL(5, 2) AS dec, true AS b, DATE '2020-01-02' AS day, TIMESTAMP '2020-01-02 03:04:05.5' AS ts, TIME '13:14:15' AS t) TO '${folder}/values.csv' (FORMAT CSV)
+
+query
+SELECT * FROM read_csv('${folder}/values.csv', all_varchar = true)
+----
+i utf8  big utf8              d utf8  z utf8  nan utf8  inf utf8  ninf utf8  tenth utf8  huge utf8  r utf8  dec utf8  b utf8  day utf8    ts utf8                t utf8
+1       -9223372036854775808  7.0     -0.0    nan       inf       -inf       0.1         1e+300     0.1     1.50      true    2020-01-02  2020-01-02 03:04:05.5  13:14:15
+
+# With its types given, every value reads back as it was. A REAL and a DECIMAL read back as a DOUBLE, with the same digits.
+query
+SELECT big = -9223372036854775808 AS big, d = 7.0 AS d, z = 0 AS z, isnan(nan) AS nan, inf = 'inf'::DOUBLE AS inf, ninf = '-inf'::DOUBLE AS ninf, tenth = 0.1 AS tenth, huge = 1e300 AS huge, r = 0.1 AS r, dec = 1.5 AS dec, b, day = DATE '2020-01-02' AS day, ts = TIMESTAMP '2020-01-02 03:04:05.5' AS ts, t = TIME '13:14:15' AS t FROM read_csv('${folder}/values.csv', types = {'big': 'BIGINT', 'd': 'DOUBLE', 'z': 'DOUBLE', 'nan': 'DOUBLE', 'inf': 'DOUBLE', 'ninf': 'DOUBLE', 'tenth': 'DOUBLE', 'huge': 'DOUBLE', 'r': 'DOUBLE', 'dec': 'DOUBLE', 'b': 'BOOLEAN', 'day': 'DATE', 'ts': 'TIMESTAMP', 't': 'TIME'})
+----
+big boolean  d boolean  z boolean  nan boolean  inf boolean  ninf boolean  tenth boolean  huge boolean  r boolean  dec boolean  b boolean  day boolean  ts boolean  t boolean
+true         true       true       true         true         true          true           true          true       true         true       true         true        true
+
+# A result without rows still has its header.
+statement ok
+COPY (SELECT 1 AS a, 'x' AS b WHERE false) TO '${folder}/empty.csv' (FORMAT CSV)
+
+query
+SELECT count(*) AS n FROM read_csv('${folder}/empty.csv', header = true, types = {'a': 'BIGINT', 'b': 'VARCHAR'})
+----
+n int64
+0
+
+# In a result of one column, NULL is an empty line and an empty text is "".
+statement ok
+COPY (SELECT s FROM (VALUES (1, NULL), (2, ''), (3, 'x')) AS v(i, s) ORDER BY i) TO '${folder}/one.csv' (FORMAT CSV)
+
+query nosort
+SELECT s IS NULL AS missing, s FROM read_csv('${folder}/one.csv', types = {'s': 'VARCHAR'}, allow_quoted_nulls = false)
+----
+missing boolean  s utf8
+true             NULL
+false            ""
+false            x
+
+# Rows are written in the order of the query.
+statement ok
+COPY (SELECT range AS i FROM range(100000) ORDER BY i DESC) TO '${folder}/order.csv' (FORMAT CSV)
+
+query
+SELECT count(*) AS n, min(i) AS lo, max(i) AS hi, count(*) FILTER (WHERE i <> 99999 - (rn - 1)) AS misplaced FROM (SELECT i, row_number() OVER () AS rn FROM read_csv('${folder}/order.csv'))
+----
+n int64  lo int64  hi int64  misplaced int64
+100000   0         99999     0
+
+# HEADER and DELIMITER.
+statement ok
+COPY texts TO '${folder}/bare.csv' (FORMAT CSV, HEADER false, DELIMITER '|')
+
+query
+SELECT column0, column1 FROM read_csv('${folder}/bare.csv', header = false, delim = '|', allow_quoted_nulls = false) WHERE column0 <= 3 ORDER BY column0
+----
+column0 int64  column1 utf8
+1              plain
+2              x,y
+3              "q\"q"
+
+statement ok
+COPY texts TO '${folder}/header.csv' (FORMAT CSV, HEADER)
+
+query
+SELECT count(*) AS n FROM read_csv('${folder}/header.csv', header = true)
+----
+n int64
+9
+
+# Without FORMAT, the extension chooses CSV.
+statement ok
+COPY (SELECT 1 AS a, 'x' AS b) TO '${folder}/chosen.csv'
+
+query
+SELECT a, b FROM read_csv('${folder}/chosen.csv')
+----
+a int64  b utf8
+1        x
+
+# A .tsv file gets a tab.
+statement ok
+COPY (SELECT 1 AS a, 'x,y' AS b) TO '${folder}/chosen.tsv'
+
+# DuckDB writes a comma to a .tsv file, so the one it wrote has no tab.
+skipif duckdb
+query
+SELECT a, b FROM read_csv('${folder}/chosen.tsv', delim = '\t')
+----
+a int64  b utf8
+1        x,y
+
+# DuckDB writes a list or a struct as text.
+skipif duckdb
+statement error NotImplemented
+COPY (SELECT 1 AS a, [1, 2] AS l) TO '${folder}/nested.csv' (FORMAT CSV)
+----
+CSV cannot write column 'l' of type list
+
+# DuckDB compresses a CSV file that it writes.
+skipif duckdb
+statement error Invalid
+COPY texts TO '${folder}/texts.csv' (FORMAT CSV, COMPRESSION 'zstd')
+----
+CSV files do not take a COPY compression option
+
+# DuckDB writes a delimiter of up to four characters.
+skipif duckdb
+statement error Invalid
+COPY texts TO '${folder}/texts.csv' (FORMAT CSV, DELIMITER ',,')
+----
+DELIMITER is one character, not ',,'
+
+statement error Invalid
+COPY texts TO '${folder}/texts.csv' (HEADER maybe)
+----
+HEADER is true or false, not 'maybe'
+
+# SEP and DELIM are other names of DELIMITER.
+statement error Invalid
+COPY texts TO '${folder}/texts.csv' (DELIMITER ';', SEP ';')
+----
+COPY has the option delimiter twice
+
+# A quote cannot be the delimiter.
+statement error Invalid
+COPY texts TO '${folder}/texts.csv' (DELIM '"')
+----
+DELIMITER is one character, not '"'
+
+statement error Invalid
+COPY texts TO '${folder}/texts.parquet' (FORMAT PARQUET, HEADER)
+----
+Parquet files do not take the COPY option HEADER

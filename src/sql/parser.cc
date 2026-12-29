@@ -768,23 +768,34 @@ class Parser {
       if (!AtSym(")")) ParseCopyOptions(c);
       ExpectSym(")");
     }
+    ChooseCopyFormat(c);
     return c;
   }
 
   // What stands in the parentheses after the path. Anything that is wrong is an error here, before a script runs its first
   // statement and before a file is opened: an option taken for another one could replace a file that should stay.
   void ParseCopyOptions(CopyAst& c) {
+    auto& o = c.options;
     std::vector<std::string> given;
-    Position format_at, compression_at, level_at;
+    Position format_at, compression_at, level_at, csv_at;
+    std::string csv_option;  // The first option that only CSV takes, as it is written.
     do {
       const Position p = Peek().pos;
-      const auto opt = detail::FoldAscii(ParseIdent());
-      if (opt != "format" && opt != "compression" && opt != "compression_level" && opt != "overwrite")
-        Fail(p, "unsupported COPY option: " + opt, ErrorCode::NotImplemented);
+      const auto written = detail::FoldAscii(ParseIdent());
+      // DuckDB's other names of the delimiter.
+      const std::string opt = written == "delim" || written == "sep" ? "delimiter" : written;
+      if (opt != "format" && opt != "compression" && opt != "compression_level" && opt != "overwrite" &&
+          opt != "header" && opt != "delimiter")
+        Fail(p, "unsupported COPY option: " + written, ErrorCode::NotImplemented);
       if (std::ranges::find(given, opt) != given.end()) Fail(p, "COPY has the option " + opt + " twice");
       given.push_back(opt);
-      if (opt == "overwrite" && (AtSym(",") || AtSym(")"))) {
-        c.overwrite = true;
+      if ((opt == "header" || opt == "delimiter") && csv_option.empty()) {
+        csv_at = p;
+        csv_option = UpperAscii(written);
+      }
+      if ((opt == "overwrite" || opt == "header") && (AtSym(",") || AtSym(")"))) {
+        if (opt == "overwrite") o.overwrite = true;
+        else o.header = true;
         continue;
       }
       const auto& t = Peek();
@@ -793,31 +804,59 @@ class Parser {
         int level = 0;
         if (t.kind != TokKind::Number || std::from_chars(t.text.data(), end, level).ptr != end)
           Fail(t.pos, "expected an integer for COMPRESSION_LEVEL");
-        c.compression_level = level;
+        o.compression_level = level;
         level_at = t.pos;
-      } else if (opt == "overwrite") {
+      } else if (opt == "overwrite" || opt == "header") {
         const bool word = t.kind == TokKind::String || t.kind == TokKind::Ident || t.kind == TokKind::QuotedIdent || t.kind == TokKind::Number;
-        if (!word || !detail::ParseSqlBoolean(t.text, c.overwrite)) Fail(t.pos, "OVERWRITE is true or false, not " + Describe(t));
+        bool value = false;
+        if (!word || !detail::ParseSqlBoolean(t.text, value))
+          Fail(t.pos, UpperAscii(opt) + " is true or false, not " + Describe(t));
+        if (opt == "overwrite") o.overwrite = value;
+        else o.header = value;
+      } else if (opt == "delimiter") {
+        // '\t' is a tab, as in DuckDB.
+        const std::string text = t.kind == TokKind::String && t.text == "\\t" ? "\t" : t.text;
+        if (t.kind != TokKind::String || text.size() != 1 || text[0] == '"' || text[0] == '\n' || text[0] == '\r')
+          Fail(t.pos, "DELIMITER is one character, not " + Describe(t));
+        o.delimiter = text[0];
       } else {
         if ((t.kind != TokKind::String && t.kind != TokKind::Ident && t.kind != TokKind::QuotedIdent) || t.text.empty())
           Fail(t.pos, "expected a name for " + std::string(opt == "format" ? "FORMAT" : "COMPRESSION") + ", got " + Describe(t));
-        (opt == "format" ? c.format : c.compression) = detail::FoldAscii(t.text);
+        (opt == "format" ? c.format : o.compression) = detail::FoldAscii(t.text);
         (opt == "format" ? format_at : compression_at) = t.pos;
       }
       Advance();
     } while (MatchSym(","));
     // The options can stand in any order, so what they mean together is known only now.
+    ChooseCopyFormat(c);
     if (!detail::KnownWriteFormat(c.format))
-      Fail(format_at, "COPY only supports FORMAT PARQUET or FORMAT VORTEX", ErrorCode::NotImplemented);
+      Fail(format_at, "COPY supports FORMAT PARQUET, CSV or VORTEX", ErrorCode::NotImplemented);
+    if (c.format != "csv" && !csv_option.empty())
+      Fail(csv_at, detail::FileFormatLabel(c.format) + " files do not take the COPY option " + csv_option);
     if (c.format != "parquet") {
-      if (!c.compression.empty() || c.compression_level)
-        Fail(c.compression.empty() ? level_at : compression_at, detail::FileFormatLabel(c.format) + " files do not take a COPY compression option");
+      if (!o.compression.empty() || o.compression_level)
+        Fail(o.compression.empty() ? level_at : compression_at, detail::FileFormatLabel(c.format) + " files do not take a COPY compression option");
       return;
     }
-    const auto codec = c.compression.empty() ? ParquetCompression::Zstd : detail::ParquetCodec(c.compression);
-    if (!codec) Fail(compression_at, "unknown Parquet compression: " + c.compression);
-    if (c.compression_level)
-      if (const auto wrong = detail::WrongParquetLevel(*codec, *c.compression_level); !wrong.empty()) Fail(level_at, wrong);
+    const auto codec = o.compression.empty() ? ParquetCompression::Zstd : detail::ParquetCodec(o.compression);
+    if (!codec) Fail(compression_at, "unknown Parquet compression: " + o.compression);
+    if (o.compression_level)
+      if (const auto wrong = detail::WrongParquetLevel(*codec, *o.compression_level); !wrong.empty()) Fail(level_at, wrong);
+  }
+
+  static std::string UpperAscii(std::string text) {
+    for (auto& c : text)
+      if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return text;
+  }
+
+  // Without FORMAT, a path that ends in .csv or .txt is CSV, and one that ends in .tsv is CSV with a tab. Any other is
+  // Parquet, as before.
+  static void ChooseCopyFormat(CopyAst& c) {
+    const auto dot = c.path.find_last_of("./\\");
+    const auto extension = dot == std::string::npos || c.path[dot] != '.' ? std::string() : detail::FoldAscii(c.path.substr(dot));
+    if (c.format.empty()) c.format = extension == ".csv" || extension == ".txt" || extension == ".tsv" ? "csv" : "parquet";
+    if (c.format == "csv" && extension == ".tsv" && !c.options.delimiter) c.options.delimiter = '\t';
   }
 
   ShowTablesAst ParseShow() {

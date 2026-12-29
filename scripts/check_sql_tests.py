@@ -390,10 +390,13 @@ def compare(make, files):
     same = explained = wrong = 0
     for path, tests in files.items():
         engine = make()
+        # An empty folder for each file, as sqltest gives one to a statement such as COPY.
+        folder = tempfile.TemporaryDirectory()
         for test in tests:
             if engine.leaves_out(test):
                 continue
-            found, reason = difference(engine, test), test["duckdb_differs"] if make is DuckDB else ""
+            run = test | {"sql": test["sql"].replace("${folder}", folder.name)}
+            found, reason = difference(engine, run), test["duckdb_differs"] if make is DuckDB else ""
             if bool(found) == bool(reason):
                 same, explained = same + (not found), explained + bool(found)
                 continue

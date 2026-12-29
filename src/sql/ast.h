@@ -17,6 +17,7 @@
 #include "quixote/value.h"
 #include "place.h"
 #include "stack_guard.h"
+#include "sql/file_write_options.h"
 
 namespace quixote::sql {
 
@@ -469,10 +470,9 @@ struct CopyAst {
   Position pos{};
   std::shared_ptr<QueryAst> query;
   std::string path;
-  std::string format = "parquet";
-  std::string compression;  // Empty: the format's default.
-  std::optional<int> compression_level;
-  bool overwrite = true;
+  // Without FORMAT, the parser chooses one by the extension of the path.
+  std::string format;
+  detail::FileWriteOptions options;
 };
 
 struct ShowTablesAst {

@@ -576,9 +576,9 @@ std::unique_ptr<OpenedFilesMap> SessionCatalog::TakeOpened() noexcept {
   return std::move(opened_);
 }
 
-bool KnownFileFormat(std::string_view format) { return KnownWriteFormat(format) || format == "csv"; }
+bool KnownFileFormat(std::string_view format) { return KnownWriteFormat(format); }
 
-bool KnownWriteFormat(std::string_view format) { return format == "parquet" || format == "vortex"; }
+bool KnownWriteFormat(std::string_view format) { return format == "parquet" || format == "csv" || format == "vortex"; }
 
 std::string FileFormatLabel(std::string_view format) {
   if (format == "csv") return "CSV";

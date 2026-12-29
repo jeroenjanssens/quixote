@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 #include "quixote/batch.h"
+#include "quixote/file.h"
 #include "quixote/query.h"
 
 namespace quixote {
@@ -44,6 +46,22 @@ QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::string& path, Cs
 // `types` wins in every file.
 QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::vector<std::string>& paths,
                              CsvReadOptions options = {});
-// Enables read_csv(...) and CSV files in FROM on this session.
+// How to write CSV. The names are those of DuckDB's COPY ... (FORMAT CSV).
+struct CsvWriteOptions {
+  char delim = ',';
+  bool header = true;     // A first line with the names of the columns, also if there are no rows.
+  bool overwrite = false;  // Only for a path.
+};
+// Writes the rows in the order of the query. Text is quoted when it holds the delimiter, a quote, a line break or a
+// space at its start or end, and a quote in it is doubled. NULL is an empty field and an empty text is "". Every
+// other value is written as a cast to text writes it. A struct, list or map column is an error.
+// A path gets the file only when the query has succeeded, as a Parquet file does. Standard output, a device, a named
+// pipe and a path such as /dev/fd/3 are written as the rows come, and get what was written before an error.
+QUIXOTE_EXPORT void WriteCsv(const Query& query, const std::string& path, CsvWriteOptions options = {},
+                             ExecutionOptions execution = {});
+// EXPERIMENTAL: this can still change. Writes to a file of the application, as WriteParquet does.
+QUIXOTE_EXPORT void WriteCsv(const Query& query, std::shared_ptr<OutputFile> file, CsvWriteOptions options = {},
+                             ExecutionOptions execution = {});
+// Enables read_csv(...), CSV files in FROM and COPY ... (FORMAT CSV) on this session.
 QUIXOTE_EXPORT void EnableCsvSql(Session& session);
 }  // namespace quixote
