@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
 
 Status: proposed 2026-12-29, for the goal in
 [CSV and the command line](../development-goal.md#csv-and-the-command-line).
-Revised after the first adversarial review round. This page holds the
+Revised after two adversarial review rounds. This page holds the
 contracts. The code may change freely behind them.
 
 ## What already exists
@@ -72,17 +72,22 @@ Python's `csv`. The escape (`""` by default, or a backslash when given)
 applies only in a quoted field. `\n`, `\r\n` and a lone `\r` end a row outside
 quotes.
 
-**Text after a closing quote** (`"a"b`) is an error by default, naming the
-line. With `strict=false` the text is appended, as Python does. This is the
-safety net for a wrong escape: with the default `""`, a field `"x\"y"` written
-with backslash escapes fails instead of reading `x\y"`.
+Spaces and tabs between a delimiter and an opening quote, and between a
+closing quote and a delimiter or the end of a row, are dropped, so
+`1, "x,y"` has two fields, as DuckDB reads it.
+
+**Other text after a closing quote** (`"a"b`) is an error by default, naming
+the line. With `strict_mode=false` the text is appended, as Python does. This
+is the safety net for a wrong escape: with the default `""`, a field `"x\"y"`
+written with backslash escapes fails instead of reading `x\y"`.
+
+A comment line ends at any line terminator, a lone `\r` included.
 
 ### Chunks and their start states
 
 A chunk boundary is only placed right after a line-terminator byte: after
-`\n`, or after a `\r` that is not followed by `\n` in a file whose rows end in
-`\r`. After such a byte the machine can be in exactly two states, whatever the
-dialect:
+`\n`, or after a `\r` that is not followed by `\n`. After such a byte the
+machine can be in exactly two states, whatever the dialect:
 
 - **at the start of a row**, if the byte ended a row, ended a comment line, or
   followed a closing quote; or
@@ -96,10 +101,12 @@ next line-terminator byte. A chunk that has none merges with the next one.
 Reading happens in two passes over each chunk:
 
 1. **Pass 1, from both states.** A context claims a chunk and runs the
-   machine from each of the two start states. Each run records only its end
-   state, its number of rows, and the first structural error it meets with its
-   offset. The chunk also records its number of `\n` bytes, for line numbers.
-   Pass 1 keeps no index of rows.
+   machine from both start states in one sweep: the SIMD quote mask gives one
+   run, and its complement the other. Each run records its end state, its
+   number of rows and of lines (counted as the machine ends them: `\r\n` once,
+   a lone `\r` once), the offsets of its first and last row end, the line on
+   which its open row started, and its first structural error with that error's
+   row. Pass 1 keeps no index of rows.
 2. **Resolution.** Chunks are resolved in file order. The first starts at a row
    start, and each next one starts in the state its predecessor's chosen run
    ended in. Resolving adds up row and line counts, so the first row number and
@@ -108,15 +115,31 @@ Reading happens in two passes over each chunk:
    atomics only, and wakes the query.
 3. **Pass 2, from the known state.** A context converts a resolved chunk's rows
    into columns. A row that starts in a chunk belongs to that chunk. If it
-   continues into the next chunk, the converter holds a lease on the head of
-   the next chunk's bytes until the row is done.
+   continues into later chunks, the converter holds a lease on every chunk the
+   row touches, up to `max_line_size`, until the row is done. When a query
+   needs no column, as `count(*)`, there is no pass 2: pass 1 of the chosen
+   run already has the rows and the first structural error.
 
-Parsing ahead is bounded: a context runs pass 1 on at most two chunks beyond
-the resolved front, and the chunk at the front is always admitted. A context
-whose chunk is not resolved yet reports `HasToRest` before it takes an ordered
-slot, returns nothing from `NextOrdinal`, and goes on with pass 1 of another
-admitted chunk or waits without holding a CPU worker. The scan overrides
-`KeepsOrderWithin`, because a chunk of short rows holds more rows than the
+**Resolution without locks.** When a context finishes pass 1 of a chunk, it
+stores that with sequentially consistent ordering, then tries to advance the
+shared resolved front with compare-and-swap while the chunk after the front
+has finished pass 1, and wakes the query after each advance. Storing before
+checking means a chunk finished just after another context's check is seen by
+the one that finished it, so no wake-up is lost.
+
+**Bounded work in progress.** The chunks that are claimed and not released
+are at most twice the number of contexts. A context prefers pass 2 of the
+oldest resolved chunk to pass 1 of a new one, and the chunk at the resolved
+front is always admitted, so the bound never stops progress.
+
+**Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
+of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
+returns `Yield`. A context returns `HasToRest` only when it has finished pass 1
+of every chunk it was admitted to and none of them is resolved, and the
+admission bound lets it claim no other. It returns nothing from `NextOrdinal`
+until its chunk is resolved. An ordered slot is taken only for a `Ready`
+batch, so a context that yields holds none. The scan's `KeepsOrderWithin`
+returns false, because a chunk of short rows holds more rows than the
 pipeline's default order window.
 
 ### SIMD
@@ -131,18 +154,28 @@ check that both agree at every boundary and tail.
 
 ### Errors
 
-Every error has a row number and a line number, and the first error **in file
-order** wins:
+Every error has a row number and a line number. A structural error (an
+unterminated quote, text after a closing quote, too many fields, a line longer
+than `max_line_size`) and a conversion error (a value that does not fit its
+type, invalid UTF-8) are stored with their row number, and the first error
+**in file order** wins:
 
-- A structural error (an unterminated quote, text after a closing quote, too
-  many fields, a line longer than `max_line_size`) and a conversion error (a
-  value that does not fit its type, invalid UTF-8) are stored with their row
-  number.
 - An error is raised only when every row before it has been read without
   error. A context that holds an error claims no chunk after it.
-- If the consumer stops before the error's row, as with `LIMIT`, the error is
-  dropped. So `SELECT * FROM 'f.csv' LIMIT 10` succeeds when the first ten
-  rows are good, whatever comes later.
+- When the consumer reads the scan in file order up to a known row, the scan
+  gets that row as `ScanProjection::end_row`, as for `LIMIT 10` directly over
+  the file. Rows from there on are never read, so their errors never count:
+  `SELECT * FROM 'f.csv' LIMIT 10` succeeds exactly when its first ten rows are
+  good.
+- When the consumer reads every row, as an aggregate does, the query fails
+  with the first error in file order, whatever the timing.
+- When the consumer stops early for another reason, such as a `LIMIT` after a
+  filter or a join, a top-K bound, or a runtime filter, how far the scan has
+  read when it stops depends on timing. The query then either succeeds, or
+  fails with the first error in file order among the rows read. It never
+  gives a wrong answer. Making this exact needs the pipeline to raise an error
+  in place, when its ordered output reaches the error's row, and is left for
+  later.
 
 Structural errors are checked for every row, also by `count(*)`. Conversion
 errors are checked only in the columns that the query converts, and only in
@@ -160,8 +193,15 @@ Whether `mmap` or `pread` is faster for page-cached files is measured.
 
 Standard input, a FIFO, a process substitution, and a gzip file can be read
 only once, from the start. The reader buffers what the sniffer reads and
-replays it, reads the rest in order on one producer, and hands chunks to the
-same passes. Such input is sampled only at its start.
+replays it, and reads the rest in order. Such input is sampled only at its
+start. The plan owns the one-shot source: the bytes read while planning move
+into the execution, and opening the plan a second time, as a self-join of
+`/dev/stdin` would, is an error rather than an empty result.
+
+Reading in order needs no dedicated context, which the pipeline could hold
+back. A context whose next chunk has not been read yet takes an atomic token,
+reads or inflates one chunk, releases the token and wakes the query. The
+bytes read ahead count against the bound on work in progress.
 
 When a query plans a file and when it runs it, the reader checks that the
 file's size, modification time and inode have not changed, and fails if they
@@ -169,8 +209,8 @@ have. A file that grows during a query is an error.
 
 ### Gzip
 
-A file that starts with `1f 8b` is gzip, whatever its name. One producer
-context inflates it in order and wakes the contexts that parse. Members are
+A file that starts with `1f 8b` is gzip, whatever its name. It is inflated in
+order by whichever context holds the token, as above. Members are
 read one after another, each member's CRC and length are checked, and zero
 bytes after the last member are ignored. Other bytes there are an error. The
 inflater is chosen by measurement: the Parquet reader's DEFLATE decoder made to
@@ -188,10 +228,13 @@ The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
   inside quoted fields and no `""`.
 - **Header**: given, or sniffed. The first row is a header if every column is
   text, or if some column of the first row does not fit the type that the rows
-  below give that column. A file with one row is a header without rows.
+  below give that column. A file with one row is a header without rows. So a
+  one-column list of words without a header loses its first word to the header
+  unless `header=false` is given.
 - A leading UTF-8 **BOM** is removed. A UTF-16 BOM is an error that says the
-  file is UTF-16. An Excel `sep=;` first line sets the delimiter and is
-  skipped.
+  file is UTF-16, and so is a sample of which more than a quarter of the bytes
+  are NUL, as UTF-16 text without a BOM has. An Excel `sep=;` first line sets
+  the delimiter and is skipped.
 
 An option always wins over the sniffer.
 
@@ -204,21 +247,26 @@ the column a wider type or text.
 | Type | Values |
 |---|---|
 | `BOOLEAN` | `true` or `false`, in any case |
-| `BIGINT` | an optional sign and digits that fit 64 bits, without a leading zero (except `0` itself) |
+| `BIGINT` | an optional sign and digits that fit 64 bits, without a leading zero |
 | `DECIMAL(38,0)` | such integers that do not fit 64 bits, up to 38 digits |
-| `DOUBLE` | a decimal number with an optional exponent, at most 17 significant digits, with no overflow to infinity and no underflow to zero; `inf`, `-inf` and `nan` in any case |
-| `DATE` | `YYYY-MM-DD` |
-| `TIME` | `HH:MM:SS` with an optional fraction |
-| `TIMESTAMP` | a date, `T` or a space, a time with an optional fraction of up to 6 digits |
-| `TIMESTAMP_NS` | the same, when some fraction has 7 to 9 digits |
-| `TIMESTAMPTZ` | a timestamp with `Z` or an offset in every non-NULL value |
+| `DOUBLE` | a decimal number with an optional exponent that parses to a finite double, and to a nonzero one when the text is not zero; `inf`, `-inf` and `nan` in any case |
+| `DATE` | `YYYY-MM-DD`, a valid date from year 1 to 9999 |
+| `TIME` | `HH:MM`, with optional `:SS` and a fraction of up to 6 digits |
+| `TIMESTAMP` | a date, or a date, `T` or a space, and a time as above |
+| `TIMESTAMP_NS` | the same, when some fraction has 7 to 9 digits, from 1677-09-22 to 2262-04-11 |
+| `TIMESTAMPTZ` | a timestamp with `Z`, `±HH`, `±HHMM` or `±HH:MM` in every non-NULL value |
 | `VARCHAR` | anything else, and a column with no value in the sample |
 
-Integers widen to `DECIMAL(38,0)` and then to `DOUBLE` only while every integer
-is exact in the wider type: an integer beyond 2^53 next to a fraction makes the
-column `VARCHAR`. `DATE` widens to `TIMESTAMP`. Zoned and unzoned timestamps
-together are `VARCHAR`. A number with a leading zero, such as `01234`, is text,
-as DuckDB reads it. Quoted values have the same types as unquoted ones.
+"Values never change" means this, and the gate in the goal is read the same
+way: an integer keeps every digit, and a decimal number is the double nearest
+to it, as every CSV reader that produces doubles makes it. So an integer
+without a fraction or exponent is `DOUBLE` only while it is exact there: an
+integer beyond 2^53 next to a fraction makes the column `VARCHAR`. A date alone
+in a `TIMESTAMP` column is midnight. Zoned and unzoned timestamps together are
+`VARCHAR`. A number with a leading zero, such as `01234`, is text, as DuckDB
+reads it, but `0`, `0.5` and `-0.5` are numbers. A fraction of more than 9
+digits, or a time outside the range of its type, makes the column `VARCHAR`.
+Quoted values have the same types and the same NULL tokens as unquoted ones.
 Spaces around a value are ignored by a typed column and kept in text.
 
 **The sample** is the sniffer's sample at the start, plus, for a regular
@@ -234,13 +282,14 @@ value, and the options that fix it.
 ### NULLs
 
 - An empty field is NULL. A quoted empty field (`""`) is NULL too, as in
-  DuckDB, Arrow and pandas. `quoted_nulls=false` makes it an empty text.
+  DuckDB, Arrow and pandas. `allow_quoted_nulls=false` makes it an empty text.
 - In a typed column, a value of only spaces, and the exact texts `NA`, `N/A`,
   `NULL`, `null` and `None`, are NULL. They decide no type: a column whose
   values are `1`, `NA` and `3` is `BIGINT` with a NULL. In a text column they
   are text. A column of nothing but such tokens is text.
 - `nan` is a `DOUBLE` NaN, never a NULL.
-- `null=[...]` replaces the token list, and `null=[]` turns it off.
+- `nullstr=[...]` replaces the token list, and `nullstr=''` keeps only the
+  empty field.
 - `types={'col': 'BIGINT'}` keeps the token list for that column.
   `types={'col': 'VARCHAR'}` makes the tokens text, as in any text column.
 
@@ -254,15 +303,17 @@ tokenized. NUL bytes are kept.
 ### Rows and header names
 
 - A row with fewer fields than the header is padded with NULLs.
-- A row with more fields is an error. With `strict=false` the extra fields are
-  dropped.
+- A row with more fields is an error. With `strict_mode=false` the extra
+  fields are dropped.
 - In a file of several columns, a blank line is skipped. In a file of one
   column, a blank line is a row with a NULL, so a NULL written by the writer
-  reads back.
+  reads back. Blank lines at the end of a one-column file are NULL rows too,
+  as in DuckDB.
 - A quote that is still open at the end of the input is an error naming the
   line where it opened.
-- An empty header name becomes `column<n>`, with `n` its position from 1. A
-  name that comes again gets `_1`, `_2` and so on, as in DuckDB.
+- An empty header name becomes `column<n>`, with `n` its position from 0, and
+  without a header every column is named so. A name that comes again gets `_1`,
+  `_2` and so on. Both are as in DuckDB.
 - A header without rows gives no rows, and its columns are `VARCHAR`. An empty
   file is an error.
 - `comment='#'` skips lines that start with `#`. Comments are off by default.
@@ -274,10 +325,10 @@ tokenized. NUL bytes are kept.
 The CSV scan is a `ScanPlan`. A batch's ordinal is its first row's number, so
 a query that keeps file order, such as `LIMIT 10` without `ORDER BY`, gets the
 first rows of the file. A context converts only the columns that the query
-uses. With no columns, as for `count(*)`, pass 2 counts and checks rows without
-building any. A filtered scan converts the filter's columns first and the
-others only for rows that pass. When the caller may stop, the scan claims no
-chunk beyond the rows it needs.
+uses. A filtered scan converts the filter's columns first and the others only
+for rows that pass. With `end_row`, the scan claims no chunk that starts at or
+after it and converts no row from there, and `NextOrdinal` reports the next
+row so the pipeline rests a context that is past it.
 
 Every buffer is charged to the query's budget. A chunk's bytes are released
 when pass 2 is done with them and no lease from the previous chunk remains.
@@ -301,10 +352,10 @@ come. No context does per-row work while it holds a lock.
 - A struct, list or map column is an error that names the column.
 
 What reads back unchanged: with the schema given to the reader
-(`types={...}`), every column of a type above. Without it, a text that looks
-like a number, date or boolean, or like a NULL token, is read with that type,
-`DECIMAL` reads back as `DOUBLE`, and an empty text reads back as NULL unless
-`quoted_nulls=false`.
+(`types={...}`) and `allow_quoted_nulls=false`, every column of a type above.
+Without the schema, a text that looks like a number, date or boolean, or like
+a NULL token, is read with that type, `DECIMAL` and `REAL` read back as
+`DOUBLE`, and an empty text reads back as NULL.
 
 A file is written to a temporary name and renamed when the query succeeds, as
 Parquet files are. Standard output, a device or a FIFO is written directly and
@@ -313,19 +364,25 @@ code that writes files moves from the Parquet library into the core for this.
 
 ## SQL
 
-- `read_csv(path, delim, header, quote, escape, null, quoted_nulls, types,
-  all_varchar, strict, comment, encoding, sample_size, max_line_size)`.
+- `read_csv(path, delim, header, quote, escape, nullstr, allow_quoted_nulls,
+  types, all_varchar, strict_mode, null_padding, comment, encoding,
+  sample_size, max_line_size)`. The names are DuckDB's, so the same statement
+  runs in both. The defaults differ where this page says so: `null_padding` is
+  on, and `nullstr` has the token list.
 - `FileScanOptions` gets the CSV options. They are comparable, because the
   options are part of the key under which a statement reuses a scan. The
-  `inspect` and `write` hooks take the options, and a registered file table
-  keeps them in its catalog entry.
+  `inspect` and `write` hooks take the options. A registered file table keeps
+  the dialect and types that were sniffed when it was registered, so a later
+  sniff cannot disagree with the catalog.
 - `COPY ... TO 'file.csv' (FORMAT CSV, HEADER true, DELIMITER ',')`.
 - A quoted path in `FROM` chooses its format by its content first: `PAR1` at
-  the start is Parquet, `1f 8b` is gzip (read as CSV), and Vortex's magic is
-  Vortex. Otherwise `.csv`, `.tsv` and `.txt` are CSV (`.tsv` with a tab), and
-  anything else is Parquet, as today. A directory is Parquet, as today. A glob
-  must match files of one format. Looking at the content is I/O, so it happens
-  where the planner opens files, not in the parser.
+  both ends is Parquet, `1f 8b` at the start is gzip (read as CSV), and
+  Vortex's magic is Vortex. Otherwise `.csv`, `.tsv` and `.txt` are CSV (`.tsv`
+  with a tab), and any other regular file is Parquet, as today. A file that is
+  not regular, such as `/dev/stdin` or a FIFO, is CSV, because Parquet cannot
+  be read without seeking. A directory is Parquet, as today. A glob must match
+  files of one format. Looking at the content is I/O, so it happens where the
+  planner opens files, not in the parser.
 - `COPY ... TO 'file.csv'` without `FORMAT` writes CSV. This changes what such
   a statement did before, which wrote Parquet.
 
@@ -363,10 +420,13 @@ echo "SELECT 1" | quixote
 - An error goes to stderr with exit status 1. A wrong argument exits with 2.
   The program ignores `SIGPIPE`. When stdout is closed (`EPIPE`), the query is
   cancelled and the program exits with status 0 and no message. Any other
-  write error, such as a full disk, exits with 1. `SIGINT` cancels the query,
-  waits for its work to end, removes the spill directory, and exits with 130.
+  write error, such as a full disk, exits with 1. After `EPIPE` the remaining
+  statements are skipped. `SIGINT` cancels the query, waits for its work to
+  end, removes the spill directory, and exits with 130.
 - `--version` prints the version, and `--help` the options.
-- On Windows, stdout is set to binary, so rows end in `\n` as on other systems.
+- On Windows the program takes its arguments as UTF-16 (`wmain`) and converts
+  them to UTF-8, sets stdout to binary so that rows end in `\n`, sets the
+  console to UTF-8, and cancels on Ctrl-C with a console handler.
 
 It is one native executable. On Linux it links the C++ runtime statically and
 glibc dynamically, built against the oldest glibc of the wheels, so that it
@@ -384,13 +444,13 @@ and Parquet adds code and static initializers (`std::locale` in the vendored
 Thrift headers), so the budget is tight. The plan:
 
 - Measure first: page faults, static initializers, and the time of each step.
-- Do not start worker threads that no query has needed. Either the pool creates
-  all its workers at the first submitted task, keeping the creation error for
-  that task and the way the Linux pool spreads its threads, or a query whose
-  plan has no parallel work runs on the calling thread. Whichever is general
-  and measures better is chosen. It must not depend on the statement being
-  `SELECT 1`. A change to the shared pool is measured on TPC-H and ClickBench
-  before and after.
+- Do not start worker threads that no query has needed. The pool creates all
+  its workers at the first submitted task instead of in its constructor,
+  keeping the creation error for that task and the way the Linux pool spreads
+  its threads. Running a small query on the calling thread alone would not
+  help, because the constructor starts the threads. It must not depend on the
+  statement being `SELECT 1`. The change to the shared pool is measured on
+  TPC-H and ClickBench before and after.
 - Make the spill directory at the first spill.
 - Remove static initializers and iostreams from the program's path where
   measurement shows they cost.
@@ -407,13 +467,14 @@ Thrift headers), so the budget is tight. The plan:
 
 | What | Oracle |
 |---|---|
-| Quoting, line endings, BOM, delimiters, embedded line breaks, escaped quotes, short rows | Python's `csv` module, and DuckDB with `all_varchar`, explicit `delim`, `quote`, `escape`, `null_padding` and `allow_quoted_nulls=false` |
+| Quoting, line endings, BOM, delimiters, embedded line breaks, escaped quotes, short rows | Python's `csv` module, and DuckDB with `all_varchar`, explicit `delim`, `quote`, `escape`, `null_padding`, `parallel=false` and `allow_quoted_nulls=false` |
 | Types and NULL tokens | The table above. DuckDB where it agrees; `skipif duckdb` with the reason where it does not |
 | Errors and their line numbers | The policy above |
 | Benchmark queries | DuckDB through csv-cli-bench |
 
 Generated tests (`tests/python/test_csv_generated.py`, fixed seeds in pull
-requests and a new one each night) write files with the quirks of the first
-row only, and compare the fields as text. Native tests read every fixture with
+requests and a new one each night) write files with only the quirks of the
+first row of this table, on which the oracles agree, and compare the fields as
+text. Native tests read every fixture with
 chunks of 64 bytes, starting the chunk search at every byte offset, including
 the Latin-1 and NUL-byte fixtures, and compare with a read in one chunk.

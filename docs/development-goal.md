@@ -133,10 +133,11 @@ it is found in the wild. The [CSV design](design/csv.md) holds the contracts.
 Gates:
 
 - **Correct.** Every cell of csv-cli-bench's messy check passes. Every rule of
-  the design's policy has a test. Thousands of generated messy files read the
-  same in Quixote, Python's `csv` module and DuckDB with explicit options. A
-  parallel read with 64-byte chunks equals a read with one chunk. A value that
-  does not fit its column's type is an error, never a changed value.
+  the design's policy has a test. Thousands of generated files, with the quirks
+  on which the design's oracles agree, read the same in Quixote, Python's `csv`
+  module and DuckDB with the options the design names. A parallel read with
+  64-byte chunks equals a read with one chunk. A value that does not fit its
+  column's type is an error, never a changed value.
 - **Fast to start.** The median of `quixote -c "SELECT 1 AS one"` is within
   1.0 ms of `/usr/bin/true`, with `hyperfine -N` and at least 300 runs. This
   is measured on Apple Silicon first. The same gate holds on Linux before
