@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
 
 Status: proposed 2026-12-29, for the goal in
 [CSV and the command line](../development-goal.md#csv-and-the-command-line).
-Revised after three adversarial review rounds. This page holds the
+Revised after four adversarial review rounds; the fourth found no blocking problem. This page holds the
 contracts. The code may change freely behind them.
 
 ## What already exists
@@ -126,8 +126,9 @@ sequentially consistent ordering and then tries to take an atomic resolver
 flag with an exchange. The context that gets it resolves chunks in order while
 the next one has finished pass 1, writing each chunk's start state, first row
 and first line, and publishing them with a release store of the front. It
-then clears the flag and checks once more whether the next chunk has finished
-pass 1, taking the flag again if so. A context that does not get the flag goes
+then clears the flag with sequentially consistent ordering and checks once more,
+also sequentially consistent, whether the next chunk has finished pass 1, taking
+the flag again if so. A weaker clear would let Arm move the check before it. A context that does not get the flag goes
 on with other work. Storing before checking, on both sides, means a chunk that
 finishes while another context resolves is seen by one of them, so no chunk is
 left unresolved and no wake-up is lost. Readers acquire the front before they
@@ -140,14 +141,24 @@ if no context has claimed it, is always admitted, so the bound never stops
 progress. Releasing a chunk that frees a place under the bound wakes the
 query.
 
-When the consumer may stop early (`end_row` is set, or the stage calls
-`CallerMayStop`), the scan admits one chunk at a time until resolution shows
-that the rows it has will not be enough, so `LIMIT 10` reads one chunk, not
-one per context.
+With `end_row`, the scan admits one chunk at a time until the resolved rows
+reach it, so `LIMIT 10` reads one chunk, not one per context. For a caller
+that streams and may stop at any time (`CallerMayStop` without `end_row`), the
+scan admits chunks as `MayBeginPart` and `WantedContexts` allow, as the Parquet
+scan does, and these double as the caller goes on taking rows.
+
+**Which chunk a context converts.** A context takes the chunk for pass 2
+atomically: the oldest resolved chunk that no context has taken. `NextOrdinal`
+reports the next row of the chunk it holds, or, when it holds none, the first
+row of the chunk it would take next, as the contract in `src/scan.h` asks. So
+the context that would convert the front chunk always reports the front row,
+and the pipeline never rests all of them past it.
 
 **Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
 of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
-returns `Yield`. A context returns `HasToRest` only when it has finished pass 1
+returns `Yield`. When it has nothing to do at all (its chunks are not resolved,
+or it has none, and nothing is left to claim), it returns `Waiting`; the
+resolver's wake after each advance starts it again. A context returns `HasToRest` only when it has finished pass 1
 of every chunk it was admitted to and none of them is resolved, some chunk is
 still left to claim, and the admission bound lets it claim none. Once no chunk
 is left to claim, `HasToRest` is false, so `Next` can return `Finished`, and
