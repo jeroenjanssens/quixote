@@ -140,9 +140,9 @@ read a chunk's start. The query is woken after each advance.
 
 **Bounded work in progress.** The chunks that are claimed and not released
 are at most twice the number of contexts. A context prefers pass 2 of the
-oldest resolved chunk to pass 1 of a new one. The next chunk to be resolved,
-if no context has claimed it, is always admitted, so the bound never stops
-progress. Releasing a chunk that frees a place under the bound wakes the
+oldest resolved chunk to pass 1 of a new one. The one exception to this bound
+and to the limits below, which keeps them from stopping progress, follows
+those limits. Releasing a chunk that frees a place under the bound wakes the
 query.
 
 **When the consumer may stop early.** With `end_row`, the scan first admits
@@ -177,9 +177,13 @@ and the pipeline never rests all of them past it.
 **Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
 of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
 returns `Yield`. `HasToRest` is true exactly when `Next` would return `Waiting`
-without starting a read: the context has no rows of its own chunk left to
-convert, there is no resolved chunk that it can take for pass 2 and no chunk
-that it may claim for pass 1, and some chunk is still unresolved. The
+without starting a read: the context has no rows of its own chunk that it can
+convert now, there is no resolved chunk that it can take for pass 2 and no
+chunk that it may claim for pass 1, and some chunk is still unresolved. A
+converter whose only row left continues into a chunk that another context is
+still reading or tokenizing rests, until the resolved front passes that chunk.
+If no context has claimed that chunk, the converter claims it and does not
+rest. A context with complete rows left in its own chunk never rests. The
 pipeline then does not call `Next` and does not count the context as active,
 so contexts never wake each other in a loop. `HasToRest` is false once every
 chunk is resolved and taken, so `Next` can return `Finished`. Each change that
@@ -283,7 +287,8 @@ The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
 
 - **Delimiter**: of `,`, `;`, tab and `|`, only those that split rows compete:
   those whose most common number of fields in the sample, counted with quotes
-  respected, is 2 or more. The one with the most rows of that number wins, and
+  respected and blank lines left out, is 2 or more. The one with the most rows
+  of that number wins, and
   then the one with the higher number. On a tie, and when none splits rows,
   `,`. So a stray `;` in a note or a text does not win over `,`.
 - **Quote** `"`. **Escape**: the sample is parsed with `""` and with a
