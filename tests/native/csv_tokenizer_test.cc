@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "check.h"
+#include "csv/resolve.h"
 #include "csv/tokenizer.h"
 #include <cstdio>
 #include <random>
@@ -48,59 +49,47 @@ std::vector<uint64_t> Boundaries(std::string_view text) {
 }
 
 // Reads `text` in chunks that start at `cuts`, as the scan does: pass 1 from both states, resolution in order, then
-// pass 2 of each chunk from its first row. Rows, the fault and field counts across boundaries must be those of one run.
+// pass 2 of each chunk from its first row. Rows, fields and the first fault must be those of one run.
 void CheckChunked(std::string_view text, const std::vector<uint64_t>& cuts, const Dialect& dialect) {
   const auto whole = Parse(text, dialect);
   std::span<const char> bytes(text.data(), text.size());
   std::vector<uint64_t> starts{0};
   starts.insert(starts.end(), cuts.begin(), cuts.end());
-  Start state = Start::kRow;
-  uint64_t rows = 0;
-  uint64_t open_fields = 0;  // fields of a row open across the boundary, counting the open one
-  bool too_many = false;
+  Resolver resolver(dialect);
   Collect out{bytes, &dialect};
-  Problem problem = Problem::kNone;
-  for (size_t c = 0; c < starts.size() && problem == Problem::kNone; ++c) {
+  bool rows_in_order = true;
+  for (size_t c = 0; c < starts.size() && !resolver.failed(); ++c) {
     const uint64_t begin = starts[c];
-    const uint64_t end = c + 1 < starts.size() ? starts[c + 1] : text.size();
     const bool last = c + 1 == starts.size();
+    const uint64_t end = last ? text.size() : starts[c + 1];
     CountOnly none;
-    RunResult runs[2] = {Run(bytes.first(last ? text.size() : end), begin, end, Start::kRow, dialect, none, false, last),
-                         Run(bytes.first(last ? text.size() : end), begin, end, Start::kQuoted, dialect, none, false, last)};
-    const RunResult& run = runs[state == Start::kQuoted];
-    // A row split across the boundary: its fields so far plus those here, where the open field is counted twice.
-    if (state == Start::kQuoted) {
-      open_fields += run.head_fields - 1;
-      if (run.row_ended || last) {
-        too_many = too_many || (dialect.strict && dialect.columns && open_fields > dialect.columns);
-        open_fields = 0;
-      }
-    }
-    if (run.fault.problem != Problem::kNone) problem = run.fault.problem;
-    // A row that ends here but began in an earlier chunk belongs to that chunk, and counts once it ends.
-    rows += run.rows + (state == Start::kQuoted && run.row_ended);
-    if (run.end == Start::kQuoted && run.row_ended) open_fields = run.tail_fields;
-    else if (run.end == Start::kQuoted && state == Start::kRow) open_fields = run.tail_fields;
+    const auto from_row = Run(bytes.first(end), begin, end, Start::kRow, dialect, none, false, last);
+    const auto from_quoted = Run(bytes.first(end), begin, end, Start::kQuoted, dialect, none, false, last);
+    const auto chunk = resolver.Add(begin, end, from_row, from_quoted, last);
+    if (resolver.failed() || !chunk.has_row) continue;
     // Pass 2 starts at the chunk's first row and finishes a row that goes on into later chunks.
-    const uint64_t first = state == Start::kRow ? begin : run.first_row_end;
-    if (problem == Problem::kNone && (state == Start::kRow || run.row_ended) && first < end)
-      Run(bytes, first, end, Start::kRow, dialect, out, true, true);
-    state = run.end;
+    rows_in_order = rows_in_order && chunk.row == out.rows.size();
+    Run(bytes, chunk.offset, end, Start::kRow, dialect, out, true, true);
   }
-  if (too_many) problem = Problem::kTooManyFields;
-  if (problem != whole.result.fault.problem || (problem == Problem::kNone && (rows != whole.result.rows || out.rows != whole.rows))) {
+  const Fault& fault = resolver.fault();
+  const Fault& expected = whole.result.fault;
+  const bool same = fault.problem == expected.problem &&
+                    (fault.problem == Problem::kNone
+                         ? resolver.rows() == whole.result.rows && out.rows == whole.rows && rows_in_order
+                         : fault.offset == expected.offset && fault.row == expected.row && fault.fields == expected.fields);
+  if (!same) {
     std::string shown;
     for (char ch : text) shown += ch == '\n' ? std::string("\\n") : ch == '\r' ? std::string("\\r") : std::string(1, ch);
     std::fprintf(stderr, "text: %s\ncuts:", shown.c_str());
     for (auto cut : cuts) std::fprintf(stderr, " %llu", static_cast<unsigned long long>(cut));
-    std::fprintf(stderr, "\nrows %llu vs %llu, problem %d vs %d\n", static_cast<unsigned long long>(rows),
-                 static_cast<unsigned long long>(whole.result.rows), int(problem), int(whole.result.fault.problem));
+    std::fprintf(stderr, "\nrows %llu vs %llu; fault %d at %llu row %llu fields %llu vs %d at %llu row %llu fields %llu\n",
+                 static_cast<unsigned long long>(resolver.rows()), static_cast<unsigned long long>(whole.result.rows),
+                 int(fault.problem), static_cast<unsigned long long>(fault.offset), static_cast<unsigned long long>(fault.row),
+                 static_cast<unsigned long long>(fault.fields), int(expected.problem),
+                 static_cast<unsigned long long>(expected.offset), static_cast<unsigned long long>(expected.row),
+                 static_cast<unsigned long long>(expected.fields));
   }
-  CHECK(problem == whole.result.fault.problem);
-  if (problem == Problem::kNone) {
-    CHECK(rows == whole.result.rows);
-    CHECK(out.rows == whole.rows);
-  }
+  CHECK(same);
 }
 
 void CheckEveryCut(std::string_view text, const Dialect& dialect = {}) {
@@ -134,9 +123,11 @@ int main() {
   CHECK(Parse("\"a\",\"b\"\n\"1\",\"\"\n").rows == Expect({{"a", "b"}, {"1", ""}}));
   CHECK(Parse("a,b\n1,2\r3,4\r\n5,6\n").rows == Expect({{"a", "b"}, {"1", "2"}, {"3", "4"}, {"5", "6"}}));
 
-  // Empty fields, a trailing delimiter, and a quoted empty field. The flags tell a quoted empty field apart.
+  // Empty fields and a trailing delimiter, also where the input ends without a terminator.
   CHECK(Parse("1,,\n").rows == Expect({{"1", "", ""}}));
   CHECK(Parse("a,b,\n").rows == Expect({{"a", "b", ""}}));
+  CHECK(Parse("1,2,").rows == Expect({{"1", "2", ""}}));
+  CHECK(Parse("\"a\",").rows == Expect({{"a", ""}}));
 
   // A quote inside an unquoted field is a character. Spaces around a quoted field are dropped, others kept.
   CHECK(Parse("1,5\" pipe\n").rows == Expect({{"1", "5\" pipe"}}));
@@ -190,9 +181,22 @@ int main() {
     CheckEveryCut("a,b\n1,\"x\ny\"\n\"p\nq\",2,3\n", {.columns = 2});
   }
 
-  // A line longer than the limit.
+  // A line longer than the limit; one of exactly the limit passes, also at the end of the input. A quote that never
+  // closes fails at the limit, not at the end of the input, and in any chunks.
   CHECK(Parse("a\nhello\n", {.max_line_size = 4}).result.fault.problem == Problem::kLineTooLong);
   CHECK(Parse("a\nhell\n", {.max_line_size = 4}).result.fault.problem == Problem::kNone);
+  CHECK(Parse("a\nhell\r\n", {.max_line_size = 4}).result.fault.problem == Problem::kNone);
+  CHECK(Parse("a\nhell", {.max_line_size = 4}).result.fault.problem == Problem::kNone);
+  CHECK(Parse("a\nhello", {.max_line_size = 4}).result.fault.problem == Problem::kLineTooLong);
+  {
+    auto parsed = Parse("a\n\"open\nmore\n", {.max_line_size = 4});
+    CHECK(parsed.result.fault.problem == Problem::kLineTooLong);
+    CHECK(parsed.result.fault.offset == 2);
+    CHECK(parsed.result.open_quote_here && parsed.result.open_quote == 2);
+    for (uint64_t limit : {1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 20})
+      for (std::string_view text : {"a\n\"open\nmore\n", "a,b\n1,\"x\ny\nz\"\n2,3\n", "a\n\"\n\n\n\n\"", "x\r\"a\rb\"\r\"c\"d\r"})
+        CheckEveryCut(text, {.max_line_size = limit});
+  }
 
   // A quote that never closes names the quote.
   {
@@ -200,6 +204,17 @@ int main() {
     CHECK(parsed.result.fault.problem == Problem::kUnterminated);
     CHECK(parsed.result.fault.offset == 4);
     CheckEveryCut("a\n1\n\"open\nmore\n");
+    CheckEveryCut("a,b\n1,\"x\ny\n");
+  }
+
+  // A row that runs past the end of a run and ends in \r\n: the next row starts after the \n.
+  {
+    std::string_view text = "x\n\"a\nb\"\r\n\"c\"\r\n";
+    CountOnly none;
+    auto run = Run(std::span<const char>(text.data(), text.size()), 2, 5, Start::kRow, {.columns = 1}, none, true, true);
+    CHECK(run.rows == 1);
+    CHECK(run.last_row_end == 9);
+    CHECK(run.first_row_end == 9);
   }
 
   // Every boundary of the messy quirks gives the rows of one run.
@@ -222,8 +237,8 @@ int main() {
         const size_t length = random() % 5;
         for (size_t k = 0; k < length; ++k) field += alphabet[random() % alphabet.size()];
         // A field that starts with spaces and then a quote cannot be written plain; nor can an empty only field.
-        const bool plain = field.find_first_of(",\"\n\r") == std::string::npos && !field.empty() &&
-                           field.find_first_not_of(" \t") != std::string::npos;
+        const bool plain = field.find_first_of(",\"\n\r") == std::string::npos &&
+                           (field.empty() ? columns > 1 : field.find_first_not_of(" \t") != std::string::npos);
         const bool quote = !plain || random() % 4 == 0;
         // Spaces around a quoted field are dropped by the reader, so leading and trailing spaces need quotes.
         if (c) text += ',';

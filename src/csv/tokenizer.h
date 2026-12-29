@@ -37,7 +37,7 @@ struct Fault {
   uint64_t offset = 0;
   // Rows that ended in the run before the faulty one.
   uint64_t row = 0;
-  // Fields of the faulty row.
+  // Of kTooManyFields: how many the row has.
   uint64_t fields = 0;
 };
 
@@ -65,6 +65,8 @@ struct RunResult {
   // Fields that the row open at the start (Start::kQuoted) has in this run, counting the open one: all of them if it
   // ends here, else as many as there are up to the end.
   uint64_t head_fields = 0;
+  // Where the terminator of that row is, if it ends here.
+  uint64_t head_end = 0;
   // Fields of the row still open at the end, counting the open one, and the offset where it started.
   uint64_t tail_fields = 0;
   uint64_t tail_start = 0;
@@ -123,7 +125,9 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
   bool quote_here = false;
   bool too_many = false;
 
-  auto fail = [&](Problem problem, uint64_t offset) { result.fault = {problem, offset, result.rows, fields}; };
+  auto fail = [&](Problem problem, uint64_t offset) {
+    result.fault = {problem, offset, result.rows, problem == Problem::kTooManyFields ? fields : 0};
+  };
   auto field = [&](uint64_t field_end) {
     if (!head && columns && fields >= columns) {
       too_many = too_many || dialect.strict;
@@ -139,14 +143,11 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
   auto end_row = [&](uint64_t at, uint64_t next) {
     if (head) {
       result.head_fields = fields;
+      result.head_end = at;
       head = false;
     } else {
       if (too_many) {
         fail(Problem::kTooManyFields, row_start);
-        return false;
-      }
-      if (at - row_start > dialect.max_line_size) {
-        fail(Problem::kLineTooLong, row_start);
         return false;
       }
       if constexpr (Out::kEmits) out.EndRow();
@@ -180,7 +181,22 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
   uint64_t i = begin;
   const uint64_t limit = finish_row ? size : end;
   for (; i < limit; ++i) {
-    if (i >= end && (state == kRowStart || state == kCr)) break;
+    if (i >= end && (state == kRowStart || state == kCr)) {
+      // A \r\n that ends a row past the end of the run: the next row starts after the \n.
+      if (state == kCr && data[i] == '\n') {
+        if (result.first_row_end == i) result.first_row_end = i + 1;
+        if (result.last_row_end == i) result.last_row_end = i + 1;
+      }
+      break;
+    }
+    // A row, or a quote that never closes, fails once it has more than max_line_size bytes, before the run reads on.
+    // The row that was open at the start is measured by whoever knows where it began.
+    if (i - row_start > dialect.max_line_size && !head && state != kRowStart && state != kCr && state != kComment) {
+      fail(Problem::kLineTooLong, row_start);
+      result.open_quote = quote_at;
+      result.open_quote_here = quote_here && (state == kQuoted || state == kEscape);
+      goto done;
+    }
     const char c = data[i];
     switch (state) {
       case kCr:
@@ -297,6 +313,12 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
     }
   }
   if (at_eof && i >= size) {
+    if (i - row_start > dialect.max_line_size && !head && state != kRowStart && state != kCr && state != kComment) {
+      fail(Problem::kLineTooLong, row_start);
+      result.open_quote = quote_at;
+      result.open_quote_here = quote_here && (state == kQuoted || state == kEscape);
+      goto done;
+    }
     // The end of the input ends an open row.
     switch (state) {
       case kQuoted:
@@ -306,6 +328,12 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
         result.open_quote_here = quote_here;
         goto done;
       case kFieldStart:
+        // The input ends right after a delimiter: the last field is empty.
+        field_begin = i;
+        flags = kFieldPlain;
+        field(i);
+        if (!end_row(i, i)) goto done;
+        break;
       case kSpaces:
       case kUnquoted:
         field(i);
