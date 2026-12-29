@@ -3,8 +3,10 @@
 DuckDB sniffs a comment character unless told there is none, and its parallel reader refuses short rows beside
 quoted line breaks, so it gets comment = '' and parallel = false. Once, 400 seeds (10,000 files) agreed in all three.
 
-Every field is text here, so the three can be compared cell by cell. An empty field is NULL in Quixote and DuckDB
-and '' in Python, and a short row is padded with NULLs, so Python's rows are compared after the same mapping.
+Every field is text here, so the three can be compared cell by cell. Quixote and DuckDB read with
+allow_quoted_nulls=false: an unquoted empty field and the padding of a short row are NULL, a quoted empty field is '',
+and their answers are compared with NULL kept apart. Only the comparison with Python's csv module, which has no NULL,
+maps NULL to ''.
 """
 
 import csv

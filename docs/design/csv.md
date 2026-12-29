@@ -602,6 +602,6 @@ and a count. Quixote and DuckDB are compared with NULL apart from `''`; Python,
 which has no NULL, with NULL as `''`. Spaces alone after a closing quote are
 left out of the lenient files, because they do not count here and Python keeps
 them. Pull requests run 8 seeds; `QUIXOTE_CSV_ORACLE_SEEDS=400` runs more. The
-nightly workflow builds no Python package, so it does not run them yet. Native tests read every fixture with
+nightly workflow does not run them yet. Native tests read every fixture with
 chunks of 64 bytes, starting the chunk search at every byte offset, including
 the Latin-1 and NUL-byte fixtures, and compare with a read in one chunk.
