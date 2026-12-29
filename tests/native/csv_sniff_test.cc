@@ -84,6 +84,11 @@ int main(int argc, char** argv) {
     CHECK(text("\"a\"b,c\n1,2\n", {.strict_mode = false}).names[0] == "ab");
     CHECK(text("\"a\"\"b\",c\n1,2\n").names[0] == "a\"b");
     CHECK(Contains(error("sep=;\n\"id;name\n1;a\n"), "quote on line 2"));
+    // A sep= line may not name the quote or a line break, unless a delimiter is given.
+    CHECK(Contains(error("sep=\"\na\"b\n1\"2\n"), "sep= line whose delimiter is a line break or the quote"));
+    CHECK(Contains(error("sep=|\na|b\n", {.quote = '|'}), "sep= line whose delimiter is a line break or the quote"));
+    CHECK(Contains(error("sep=\r\na,b\n"), "sep= line whose delimiter is a line break or the quote"));
+    CHECK(text("sep=\"\na,b\n1,2\n", {.delimiter = ','}).names[1] == "b");
     // In a file of one column a blank first line is the header, and the rows start after it.
     const auto blank = text("\nfoo\nbar\n");
     CHECK(blank.header && blank.names[0] == "column0" && blank.rows_start == 1 && blank.first_line == 2);
