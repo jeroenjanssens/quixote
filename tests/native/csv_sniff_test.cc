@@ -123,6 +123,35 @@ int main(int argc, char** argv) {
   CHECK(Of("plain.csv", {.types = {{"id", T::kVarchar}}}).types[0] == T::kVarchar);
   CHECK(Contains(Error("plain.csv", {.types = {{"nope", T::kVarchar}}}), "no column named 'nope'"));
 
+  // Names that differ only in case repeat, as SQL compares them; types match names so too.
+  {
+    std::string text = "id,ID,Id\n1,2,3\n";
+    const auto sniffed = Sniff({text.data(), text.size()}, true, {.types = {{"iD", T::kVarchar}}}, "t");
+    CHECK((sniffed.names == Names{"id", "ID_1", "Id_2"}));
+    CHECK(sniffed.types[0] == T::kVarchar);
+  }
+  // A Latin-1 header is transcoded; one that is not valid UTF-8 otherwise is an error.
+  {
+    std::string text = "id,caf\xe9\n1,x\n";
+    CHECK((Sniff({text.data(), text.size()}, true, {.latin1 = true}, "t").names == Names{"id", "caf\xc3\xa9"}));
+    try {
+      Sniff({text.data(), text.size()}, true, {}, "t");
+      CHECK(false);
+    } catch (const quixote::EngineError& error) {
+      CHECK(Contains(error.what(), "not valid UTF-8"));
+    }
+  }
+  // A quote that opens in the first row and never closes says so.
+  {
+    std::string text = "\"id,name\n1,a\n";
+    try {
+      Sniff({text.data(), text.size()}, true, {}, "t");
+      CHECK(false);
+    } catch (const quixote::EngineError& error) {
+      CHECK(Contains(error.what(), "quote on line 1 that is never closed"));
+    }
+  }
+
   // What the sniffer refuses.
   CHECK(Contains(Error("empty.csv"), "is empty"));
   CHECK(Contains(Error("utf16.csv"), "is UTF-16"));

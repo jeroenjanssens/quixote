@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "check.h"
+#include "csv/text.h"
 #include "csv/values.h"
 #include <cmath>
 #include <cstdio>
@@ -20,6 +21,26 @@ CsvType Sniff(std::initializer_list<std::string_view> values) {
 }
 
 bool Double(std::string_view text, double& out) { return ParseDouble(text, out); }
+
+// UTF-8 the slow way: decode each code point and reject what the standard does.
+size_t NaiveValidPrefix(std::string_view text) {
+  size_t i = 0;
+  while (i < text.size()) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    size_t length = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (!length || i + length > text.size()) return i;
+    uint32_t point = length == 1 ? c : c & (0x7F >> length);
+    for (size_t k = 1; k < length; ++k) {
+      const auto next = static_cast<unsigned char>(text[i + k]);
+      if ((next >> 6) != 2) return i;
+      point = point << 6 | (next & 0x3F);
+    }
+    const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
+    if (point < least[length] || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)) return i;
+    i += length;
+  }
+  return text.size();
+}
 
 }  // namespace
 
@@ -64,6 +85,12 @@ int main() {
   // A huge exponent that zeros in the digits could cancel, were it cut short.
   CHECK(!Double("0." + std::string(123455, '0') + "1e1234567", number));
   CHECK(!Double("1" + std::string(123456, '0') + "e-1234567", number));
+  // A strtod that cuts the exponent at 19999 would read this as 1e8.
+  CHECK(!Double("0." + std::string(19990, '0') + "1e1234567", number));
+  CHECK(!Double("1" + std::string(19990, '0') + "e-1234567", number));
+  CHECK(Double("0e99999999", number) && number == 0);
+  CHECK(Double("0." + std::string(30000, '0') + "1e30001", number) && number == 1);
+  CHECK(Double("1" + std::string(400, '0') + "e-400", number) && number == 1);
   {
     NumberShape shape;
     CHECK(ParseDouble("9007199254740992", number, &shape) && shape.integer && !shape.inexact_integer);
@@ -163,6 +190,26 @@ int main() {
   // The fixture types.csv, column by column.
   CHECK(Sniff({"true", "false", "TRUE"}) == CsvType::kBoolean);
   CHECK(Sniff({"5", "-9223372036854775808", "9223372036854775807"}) == CsvType::kBigint);
+
+  // UTF-8.
+  CHECK(IsValidUtf8("ädä 日本 🦆 plain ascii text"));
+  for (std::string_view bad : {"caf\xe9", "\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe6\x97", "\x80", "\xff"})
+    CHECK(!IsValidUtf8(bad));
+  CHECK(ValidUtf8Prefix("abcdefghij\xe9") == 10);
+  for (int round = 0; round < 200000; ++round) {
+    std::string text;
+    const size_t length = random() % 24;
+    for (size_t k = 0; k < length; ++k) {
+      const uint64_t pick = random() % 8;
+      text += static_cast<char>(pick < 4 ? 'a' + random() % 26 : pick < 6 ? 0x80 + random() % 64 : 0xC0 + random() % 64);
+    }
+    CHECK(ValidUtf8Prefix(text) == NaiveValidPrefix(text));
+  }
+  {
+    std::string out;
+    AppendLatin1AsUtf8("caf\xe9 \xff", out);
+    CHECK(out == "caf\xc3\xa9 \xc3\xbf");
+  }
 
   CHECK(IsNullToken("NA") && IsNullToken("N/A") && IsNullToken("NULL") && IsNullToken("null") && IsNullToken("None"));
   CHECK(!IsNullToken("nan") && !IsNullToken("na") && !IsNullToken(""));

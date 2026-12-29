@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "csv/sniff.h"
+#include "csv/text.h"
 #include <quixote/error.h>
 #include <algorithm>
 #include <limits>
@@ -145,8 +146,18 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   Dialect reading = dialect;
   reading.strict = false;
   Rows first{body, &reading, options.sample_rows + 1};
-  Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
+  const auto run = Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
   if (first.rows.empty()) {
+    // A quote that opens in the first row and does not close is not an empty input.
+    const bool open = run.fault.problem == Problem::kUnterminated || (run.end == Start::kQuoted && run.open_quote_here);
+    if (open) {
+      const uint64_t quote = run.fault.problem == Problem::kUnterminated ? run.fault.offset : run.open_quote;
+      uint64_t line = 1;
+      for (uint64_t i = 0; i < quote; ++i)
+        line += body[i] == '\n' || (body[i] == '\r' && (i + 1 >= body.size() || body[i + 1] != '\n'));
+      Fail(source, "has a quote on line " + std::to_string(line) + " that is never closed" +
+                       (whole ? std::string() : " in its first " + std::to_string(sample.size()) + " bytes"));
+    }
     if (!whole) Fail(source, "has no line break in its first " + std::to_string(sample.size()) + " bytes");
     Fail(source, "is empty");
   }
@@ -164,7 +175,6 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
       for (size_t c = 0; c < columns && c < rows[r].size(); ++c) {
         const auto& field = rows[r][c];
         if (!IsNullField(field.text, field.quoted, CsvType::kBigint, options)) sniffers[c].Add(TrimSpaces(field.text));
-        else if (field.quoted && field.text.empty() && !options.allow_quoted_nulls) sniffers[c].Add("");
       }
     std::vector<CsvType> types;
     for (auto& sniffer : sniffers) types.push_back(sniffer.Type());
@@ -189,26 +199,36 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   }
   sniffed.types = types_of(sniffed.header ? 1 : 0);
 
-  // Names: empty ones are column<n>, counted from 0, and repeated ones get _1, _2 and so on, as in DuckDB.
+  // Names: empty ones are column<n>, counted from 0, and repeated ones get _1, _2 and so on, as in DuckDB. Names repeat
+  // when they are equal but for the case of ASCII letters, because SQL compares them so.
   std::set<std::string> taken;
   for (size_t c = 0; c < columns; ++c) {
-    std::string name = sniffed.header ? rows[0][c].text : std::string();
+    std::string name;
+    if (sniffed.header) {
+      if (options.latin1) {
+        AppendLatin1AsUtf8(rows[0][c].text, name);
+      } else {
+        name = rows[0][c].text;
+        if (!IsValidUtf8(name)) Fail(source, "has a header name that is not valid UTF-8; try encoding='latin-1'");
+      }
+    }
     if (name.empty()) name = "column" + std::to_string(c);
-    if (taken.count(name)) {
+    if (taken.count(FoldAscii(name))) {
       for (size_t k = 1;; ++k) {
         std::string next = name + "_" + std::to_string(k);
-        if (!taken.count(next)) {
+        if (!taken.count(FoldAscii(next))) {
           name = std::move(next);
           break;
         }
       }
     }
-    taken.insert(name);
+    taken.insert(FoldAscii(name));
     sniffed.names.push_back(std::move(name));
   }
   if (options.all_varchar) std::fill(sniffed.types.begin(), sniffed.types.end(), CsvType::kVarchar);
   for (const auto& [name, type] : options.types) {
-    auto at = std::find(sniffed.names.begin(), sniffed.names.end(), name);
+    auto at = std::find_if(sniffed.names.begin(), sniffed.names.end(),
+                           [&](const std::string& column) { return FoldAscii(column) == FoldAscii(name); });
     if (at == sniffed.names.end()) Fail(source, "has no column named '" + name + "' to give a type");
     sniffed.types[static_cast<size_t>(at - sniffed.names.begin())] = type;
   }

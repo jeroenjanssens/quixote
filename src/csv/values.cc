@@ -193,20 +193,23 @@ bool ParseDouble(std::string_view text, double& out, NumberShape* shape) {
     // Both factors are exact doubles, so one operation rounds once (Clinger).
     value = static_cast<double>(mantissa);
     value = power < 0 ? value / kExactPowers[-power] : value * kExactPowers[power];
+  } else if (!nonzero) {
+    value = 0;
   } else {
-    char small[128];
-    std::string large;
-    const char* start;
-    if (text.size() < sizeof(small)) {
-      std::memcpy(small, text.data(), text.size());
-      small[text.size()] = 0;
-      start = small;
-    } else {
-      large.assign(text);
-      start = large.c_str();
-    }
+    // The value is 0.D * 10^magnitude, where D are the digits from the first nonzero one. One that must overflow or
+    // underflow to zero does not fit. The rest goes to strtod with that small exponent, never the one written: a
+    // strtod may cut a huge exponent before zeros among the digits cancel it.
+    const int64_t magnitude = static_cast<int64_t>(int_digits) - static_cast<int64_t>(k) + exp_value;
+    if (magnitude > 309 || magnitude < -323) return false;
+    size_t last = all;
+    while (last > k && digit_at(last - 1) == 0) --last;
+    std::string normal = "0.";
+    normal.reserve(last - k + 12);
+    for (size_t d = k; d < last; ++d) normal += static_cast<char>('0' + digit_at(d));
+    normal += 'e';
+    normal += std::to_string(magnitude);
     char* stop = nullptr;
-    value = CNumericLocale::Get().ToDouble(start, &stop);
+    value = CNumericLocale::Get().ToDouble(normal.c_str(), &stop);
   }
   if (negative) value = -std::fabs(value);
   if (!std::isfinite(value) || (value == 0 && nonzero)) return false;
