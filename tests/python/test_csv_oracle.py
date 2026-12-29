@@ -1,0 +1,125 @@
+"""Random messy CSV files read by Quixote, by Python's csv module and by DuckDB with the same explicit options.
+
+DuckDB sniffs a comment character unless told there is none, and its parallel reader refuses short rows beside
+quoted line breaks, so it gets comment = '' and parallel = false. Once, 400 seeds (10,000 files) agreed in all three.
+
+Every field is text here, so the three can be compared cell by cell. An empty field is NULL in Quixote and DuckDB
+and '' in Python, and a short row is padded with NULLs, so Python's rows are compared after the same mapping.
+"""
+
+import csv
+import io
+import random
+
+import duckdb
+import pyarrow as pa
+import pytest
+
+import quixote as qe
+from runtime_factory import make_runtime
+
+ALPHABET = ["a", "b", "z", "0", "7", " ", "é", "日", ",", ";", "\t", "|", '"', "'", "\\", "\n", "\r\n", "\r", "#"]
+
+
+def field(rng, delim, quote):
+    """A field and how it is written: quoted when it needs to be, or now and then for no reason."""
+    text = "".join(rng.choice(ALPHABET) for _ in range(rng.choice([0, 1, 2, 3, 5, 9])))
+    needs = any(c in text for c in (delim, quote, "\n", "\r")) or text != text.strip() or text == ""
+    if needs or rng.random() < 0.2:
+        if text == "" and rng.random() < 0.5:
+            return text, ""  # an empty field, unquoted
+        return text, quote + text.replace(quote, quote + quote) + quote
+    return text, text
+
+
+def messy_file(rng):
+    delim = rng.choice([",", ";", "\t", "|"])
+    quote = rng.choice(['"', "'"])
+    ending = rng.choice(["\n", "\r\n"])
+    columns = rng.randint(1, 5)
+    names = [f"c{i}" for i in range(columns)]
+    lines = [delim.join(names)]
+    for _ in range(rng.randint(0, 40)):
+        width = columns if rng.random() < 0.85 else rng.randint(1, columns)  # some short rows
+        cells = [field(rng, delim, quote) for _ in range(width)]
+        written = delim.join(w for _, w in cells)
+        # A row of one empty field is a blank line, which a reader skips; keep it out of the comparison.
+        if written == "":
+            continue
+        lines.append(written)
+    text = ending.join(lines) + (ending if rng.random() < 0.8 else "")
+    return text, delim, quote, columns
+
+
+def python_rows(text, delim, quote, columns):
+    rows = []
+    for row in csv.reader(io.StringIO(text, newline=""), delimiter=delim, quotechar=quote, doublequote=True,
+                          strict=True):
+        if not row:
+            continue
+        rows.append(tuple(row) + ("",) * (columns - len(row)))
+    return rows[1:]
+
+
+def text_rows(table, columns):
+    return [tuple("" if v is None else v for v in row) for row in zip(*(table.column(c).to_pylist()
+                                                                         for c in range(columns)))]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_quixote_reads_random_files_as_python_and_duckdb_do(tmp_path, seed):
+    rng = random.Random(seed)
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        for i in range(25):
+            text, delim, quote, columns = messy_file(rng)
+            path = tmp_path / f"f{i}.csv"
+            path.write_bytes(text.encode())
+            want = python_rows(text, delim, quote, columns)
+            options = dict(delim=delim, quote=quote, escape=quote, header=True, all_varchar=True, null_padding=True)
+            got = text_rows(pa.table(session.scan_csv(path, **options).collect()), columns)
+            assert got == want, (seed, i, text)
+            # A count needs no column, and comes from the first pass alone.
+            counted = pa.table(session.scan_csv(path, **options).group_by([], [qe.count_rows().alias("n")])
+                               .collect())["n"][0].as_py()
+            assert counted == len(want), (seed, i, text)
+            escaped = {"\t": "\\t"}.get(delim, delim).replace("'", "''")
+            q = quote.replace("'", "''")
+            relation = duckdb.sql(f"SELECT * FROM read_csv('{path}', delim = '{escaped}', quote = '{q}', "
+                                  f"escape = '{q}', header = true, all_varchar = true, null_padding = true, "
+                                  f"strict_mode = false, parallel = false, comment = '')")
+            duck = text_rows(relation.to_arrow_table(), columns)
+            assert got == duck, (seed, i, text)
+
+
+def lenient_file(rng):
+    """Text after closing quotes and quotes inside unquoted fields, as hand-edited files have."""
+    columns = rng.randint(1, 4)
+    lines = [",".join(f"c{i}" for i in range(columns))]
+    for _ in range(rng.randint(1, 30)):
+        cells = []
+        for _ in range(columns):
+            kind = rng.random()
+            if kind < 0.3:
+                # Not spaces alone after the quote: those do not count here, as in DuckDB, and Python keeps them.
+                cells.append('"' + rng.choice(["a", "b,c", "x\ny", ""]) + '"' + rng.choice(["z", "1", "q q", " q"]))
+            elif kind < 0.5:
+                cells.append(rng.choice(["5\" tall", "a\"b", "it\"s"]))
+            else:
+                cells.append(rng.choice(["1", "ab", " c ", "日本"]))
+        lines.append(",".join(cells))
+    return "\n".join(lines) + "\n", columns
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_lenient_reading_matches_python(tmp_path, seed):
+    rng = random.Random(seed)
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        for i in range(25):
+            text, columns = lenient_file(rng)
+            path = tmp_path / f"l{i}.csv"
+            path.write_bytes(text.encode())
+            want = [tuple(row) + ("",) * (columns - len(row))
+                    for row in csv.reader(io.StringIO(text, newline=""))][1:]
+            got = text_rows(pa.table(session.scan_csv(path, delim=",", quote='"', escape='"', header=True,
+                                                      all_varchar=True, strict_mode=False).collect()), columns)
+            assert got == want, (seed, i, text)
