@@ -1022,6 +1022,11 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
   planned->options = options;
   planned->size = planned->input->size();
   const uint64_t sample_size = std::min(planned->size, options.sample_bytes);
+  if (sample_size > options.most_sample_bytes)
+    throw EngineError(ErrorCode::ResourceLimit,
+                      "CSV file '" + planned->input->path() + "' has " + std::to_string(sample_size) +
+                          " bytes to sample, more than the query memory limit of " +
+                          std::to_string(options.most_sample_bytes) + " bytes; give sample_size a number of rows");
   std::string sample(sample_size, '\0');
   planned->input->Read(0, {sample.data(), sample.size()});
   planned->sniffed = Sniff({sample.data(), sample.size()}, sample_size == planned->size, options,

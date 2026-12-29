@@ -68,6 +68,13 @@ def test_scan_csv_refuses_options_that_cannot_be(tmp_path):
             session.scan_csv(path, header="yes")
         with pytest.raises(TypeError):
             session.scan_csv(path, header=1.5)
+        # A line break in the dialect would make the rows depend on where the chunks of a parallel read begin.
+        for name in ["delim", "quote", "escape", "comment"]:
+            for character in ["\n", "\r"]:
+                with pytest.raises(ValueError, match=f"CSV's {name} cannot be a line break"):
+                    session.scan_csv(path, **{name: character})
+        with pytest.raises(ValueError, match="delim and sep are the same option"):
+            session.scan_csv(path, delim=";", sep=",")
         with pytest.raises(OSError, match="missing.csv"):
             session.scan_csv(tmp_path / "missing.csv")
 
@@ -157,6 +164,20 @@ def test_sink_csv_writes_to_standard_output(tmp_path):
     program = "import quixote as qe; qe.sql('SELECT range AS i FROM range(100000)').sink_csv('/dev/stdout')"
     done = subprocess.run([sys.executable, "-c", program], capture_output=True, check=True)
     assert done.stdout == ("i\n" + "".join(f"{i}\n" for i in range(100000))).encode()
+
+
+def test_a_whole_file_sample_is_bounded_by_the_query_memory_limit(tmp_path):
+    # Planning holds the sample outside of any query, so a file sampled whole may be at most a query's memory.
+    path = tmp_path / "big.csv"
+    path.write_text("a,b\n" + "1,x\n" * 400_000)
+    with make_runtime() as runtime, qe.Session(runtime, query_memory_limit=1 << 20) as session:
+        with pytest.raises(MemoryError, match="give sample_size a number of rows"):
+            session.scan_csv(path, sample_size=-1)
+        count = session.scan_csv(path, sample_size=1000).group_by([], [qe.count_rows().alias("n")])
+        assert pa.table(count.collect(memory_limit=64 << 20)).to_pydict() == {"n": [400_000]}
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        query = session.scan_csv(path, sample_size=-1)
+        assert list(query.schema.names) == ["a", "b"]
 
 
 def test_scan_csv_on_the_default_session(tmp_path):

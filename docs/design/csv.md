@@ -437,8 +437,15 @@ converts every column of every row. With `end_row`, the scan claims no chunk tha
 after it and converts no row from there, and `NextOrdinal` reports the next
 row so the pipeline rests a context that is past it.
 
-Every buffer is charged to the query's budget. A chunk's bytes are released
-when pass 2 is done with them and no lease from the previous chunk remains.
+Every buffer of the scan is charged to the query's budget. A chunk's bytes are
+released once pass 2 has converted its rows. A row that goes on past its chunk
+is read again from the input, so no chunk holds bytes for another.
+
+The sniffer's sample is read when the query is planned, outside of any query,
+so it may be at most the session's query memory; a larger whole-file sample
+is a resource error that suggests a number of rows. The sniffer keeps the text
+of the first row and, for each column, the flags of the types that its values
+fit, not the values themselves.
 
 ## Writing
 
@@ -537,7 +544,10 @@ core for this. Parquet still replaces a FIFO with a file.
   hold beside a fraction makes VARCHAR, as within one file. A type given by an
   option wins in every file. A file whose sniffed types differ from the common
   ones is sniffed again with those given. `sample_size=-1` samples the whole
-  file.
+  file, if it fits the session's query memory.
+- `delim` and `sep` are one option, and giving both is an error. A line break
+  cannot be the delimiter, quote, escape or comment, and the delimiter cannot be
+  the quote.
 - Python: `qe.scan_csv(path, **options)` and `Query.sink_csv(path,
   **options)`, with the same options as SQL.
 - ADBC: through SQL.

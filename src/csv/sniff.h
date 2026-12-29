@@ -6,6 +6,7 @@
 
 #include "csv/tokenizer.h"
 #include "csv/values.h"
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,6 +31,8 @@ struct CsvOptions {
   // The sniffer reads this much of the start of the input, or this many rows if those come first.
   uint64_t sample_bytes = uint64_t{1} << 20;
   uint64_t sample_rows = 20480;
+  // The most bytes that the sample may have, which planning holds outside of any query: a session's query memory.
+  uint64_t most_sample_bytes = std::numeric_limits<uint64_t>::max();
   uint64_t max_line_size = uint64_t{64} << 20;
   bool operator==(const CsvOptions&) const = default;
 };

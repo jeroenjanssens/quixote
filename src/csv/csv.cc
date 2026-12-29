@@ -38,6 +38,14 @@ CsvType CsvTypeOf(const std::string& column, const Type& type) {
 }
 
 CsvOptions Internal(const CsvReadOptions& given) {
+  // A line break in any of these would leave the reader in a state that neither start of a chunk assumes, so the rows
+  // would depend on where chunks begin. A quote that is the delimiter could not be told from it.
+  const std::pair<const char*, std::optional<char>> characters[] = {
+      {"delim", given.delim}, {"quote", given.quote}, {"escape", given.escape}, {"comment", given.comment}};
+  for (const auto& [name, value] : characters)
+    if (value && (*value == '\n' || *value == '\r'))
+      Invalid(std::string("CSV's ") + name + " cannot be a line break");
+  if (given.delim && *given.delim == given.quote.value_or('"')) Invalid("CSV's delim and quote cannot be the same");
   CsvOptions options;
   options.delimiter = given.delim;
   options.quote = given.quote;
@@ -106,6 +114,7 @@ CsvReadOptions NamedCsvOptions(const std::vector<FileOption>& given, std::string
       return 0;
     };
     if (name == "delim" || name == "sep") {
+      if (options.delim) Invalid(std::string(caller) + "'s delim and sep are the same option; give one");
       character(options.delim);
     } else if (name == "quote") {
       character(options.quote);
@@ -161,14 +170,17 @@ CsvReadOptions NamedCsvOptions(const std::vector<FileOption>& given, std::string
 
 namespace quixote {
 
-Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options) {
-  return FromScan(session, detail::csv::MakeCsvScan(detail::csv::CsvInput::Open(path), Internal(options)));
+Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions given) {
+  auto options = Internal(given);
+  options.most_sample_bytes = session.query_memory_limit();
+  return FromScan(session, detail::csv::MakeCsvScan(detail::csv::CsvInput::Open(path), options));
 }
 
 Query ScanCsv(const Session& session, const std::vector<std::string>& paths, CsvReadOptions given) {
   if (paths.empty()) Invalid("ScanCsv needs at least one path");
   if (paths.size() == 1) return ScanCsv(session, paths[0], std::move(given));
-  const CsvOptions options = Internal(given);
+  auto options = Internal(given);
+  options.most_sample_bytes = session.query_memory_limit();
   std::vector<std::shared_ptr<detail::csv::CsvInput>> inputs;
   std::vector<std::shared_ptr<detail::ScanPlan>> scans;
   std::vector<detail::csv::Sniffed> sniffed(paths.size());

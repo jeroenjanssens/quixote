@@ -33,6 +33,19 @@ SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', delim = ',', delim = ';')
 ----
 read_csv gets 'delim' twice
 
+# delim and sep are one option.
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', delim = ';', sep = ',')
+----
+read_csv's delim and sep are the same option; give one
+
+# A quote that is the delimiter. DuckDB words the error differently.
+skipif duckdb
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', delim = '"')
+----
+CSV's delim and quote cannot be the same
+
 # DuckDB words the error differently.
 skipif duckdb
 statement error Invalid

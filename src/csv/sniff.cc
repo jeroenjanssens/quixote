@@ -36,6 +36,36 @@ struct Rows {
   }
 };
 
+// The types of the values of the first rows, without keeping them: the text of the first row, which may be the header,
+// and a TypeSniffer for each column over that row and over the rows below it. A sniffer is a set of flags, so a whole
+// file sampled costs no more than its first row.
+struct Values {
+  static constexpr bool kEmits = true;
+  std::span<const char> bytes;
+  const Dialect* dialect;
+  const CsvOptions* options;
+  uint64_t most;
+  size_t columns;
+  Row first;
+  std::vector<TypeSniffer> head, below;
+  uint64_t rows = 0;
+  size_t field = 0;
+  std::string scratch;
+  void Field(uint64_t begin, uint64_t end, uint8_t flags) {
+    if (rows < most && field < columns) {
+      const auto text = Decode(bytes, begin, end, flags, *dialect, scratch);
+      const bool quoted = (flags & kFieldQuoted) != 0;
+      if (!rows) first.push_back({std::string(text), quoted});
+      if (!IsNullField(text, quoted, CsvType::kBigint, *options)) (rows ? below : head)[field].Add(TrimSpaces(text));
+    }
+    ++field;
+  }
+  void EndRow() {
+    if (rows < most) ++rows;
+    field = 0;
+  }
+};
+
 // How many fields each of the first rows has.
 struct Counts {
   static constexpr bool kEmits = true;
@@ -152,11 +182,11 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   }
 
   // The first rows, read leniently: a fault in a row is the scan's to report, with its line, and one in the header is
-  // reported below.
+  // reported below. The first row gives the number of columns.
   Dialect reading = dialect;
   reading.strict = false;
-  Rows first{body, &reading, options.sample_rows + 1};
-  const auto run = Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
+  Rows first{body, &reading, 1};
+  const auto run = Run(body, 0, body.size(), Start::kRow, reading, first, false, whole, 1);
   if (first.rows.empty()) {
     // A quote that opens in the first row and does not close is not an empty input.
     const bool open = run.fault.problem == Problem::kUnterminated || (run.end == Start::kQuoted && run.open_quote_here);
@@ -169,47 +199,33 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     Fail(source, "is empty");
   }
   const size_t columns = first.rows[0].size();
-  if (columns == 1) {
-    // In a file of one column, a blank line is a row with an empty field.
-    reading.columns = 1;
-    first = Rows{body, &reading, options.sample_rows + 1};
-    Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
-  }
-  const auto& rows = first.rows;
-  auto sniff_values = [&](size_t from) {
-    std::vector<TypeSniffer> sniffers(columns);
-    for (size_t r = from; r < rows.size(); ++r)
-      for (size_t c = 0; c < columns && c < rows[r].size(); ++c) {
-        const auto& field = rows[r][c];
-        if (!IsNullField(field.text, field.quoted, CsvType::kBigint, options)) sniffers[c].Add(TrimSpaces(field.text));
-      }
-    return sniffers;
-  };
-  auto types_of = [&](size_t from) {
-    const auto sniffers = sniff_values(from);
-    std::vector<CsvType> types;
-    for (auto& sniffer : sniffers) types.push_back(sniffer.Type());
-    return types;
-  };
+  // In a file of one column, a blank line is a row with an empty field.
+  if (columns == 1) reading.columns = 1;
+  Values values{body, &reading, &options, options.sample_rows + 1, columns, {}, std::vector<TypeSniffer>(columns),
+                std::vector<TypeSniffer>(columns)};
+  Run(body, 0, body.size(), Start::kRow, reading, values, false, whole);
+  const auto& head = values.first;
   if (options.header) {
     sniffed.header = *options.header;
-  } else if (rows.size() == 1) {
+  } else if (values.rows == 1) {
     sniffed.header = true;
   } else {
     // A header if every column is text, or if the first row does not fit the types of the rows below it.
-    const auto below = types_of(1);
     bool all_text = true, misfit = false;
     for (size_t c = 0; c < columns; ++c) {
-      all_text = all_text && below[c] == CsvType::kVarchar;
-      const auto& field = rows[0][c];
-      if (below[c] != CsvType::kVarchar && !IsNullField(field.text, field.quoted, below[c], options) &&
-          !Fits(TrimSpaces(field.text), below[c]))
+      const auto below = values.below[c].Type();
+      all_text = all_text && below == CsvType::kVarchar;
+      const auto& field = head[c];
+      if (below != CsvType::kVarchar && !IsNullField(field.text, field.quoted, below, options) &&
+          !Fits(TrimSpaces(field.text), below))
         misfit = true;
     }
     sniffed.header = all_text || misfit;
   }
-  sniffed.values = sniff_values(sniffed.header ? 1 : 0);
-  for (const auto& values : sniffed.values) sniffed.types.push_back(values.Type());
+  sniffed.values = values.below;
+  if (!sniffed.header)
+    for (size_t c = 0; c < columns; ++c) sniffed.values[c].Merge(values.head[c]);
+  for (const auto& sniffer : sniffed.values) sniffed.types.push_back(sniffer.Type());
 
   // Names: empty ones are column<n>, counted from 0, and repeated ones get _1, _2 and so on, as in DuckDB. Names repeat
   // when they are equal but for the case of ASCII letters, because SQL compares them so.
@@ -218,9 +234,9 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     std::string name;
     if (sniffed.header) {
       if (options.latin1) {
-        AppendLatin1AsUtf8(rows[0][c].text, name);
+        AppendLatin1AsUtf8(head[c].text, name);
       } else {
-        name = rows[0][c].text;
+        name = head[c].text;
         if (!IsValidUtf8(name)) Fail(source, "has a header name that is not valid UTF-8; try encoding='latin-1'");
       }
     }
