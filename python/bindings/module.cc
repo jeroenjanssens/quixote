@@ -1601,7 +1601,8 @@ void Bind(nb::module_& module) {
       CsvWriteOptions options{.header = header, .overwrite = overwrite};
       if (!given.is_none()) {
         if (!nb::isinstance<nb::str>(given)) throw nb::type_error("delim must be a str of one character");
-        const auto text = nb::cast<std::string>(given);
+        auto text = nb::cast<std::string>(given);
+        if (text == "\\t") text = "\t";  // as scan_csv and COPY take it
         if (text.size() != 1) throw nb::value_error("delim must be one character");
         options.delim = text[0];
       }

@@ -129,6 +129,9 @@ def test_sink_csv_takes_its_options(tmp_path):
         query = session.sql("SELECT 1 AS a, 'x,y' AS b")
         query.sink_csv(path, delim="\t", header=False)
         assert path.read_text() == "1\tx,y\n"
+        # As scan_csv and COPY take it, the text \t is a tab.
+        query.sink_csv(path, delim=r"\t", header=False, overwrite=True)
+        assert path.read_text() == "1\tx,y\n"
         # A file that is there stays unless the write may overwrite it.
         with pytest.raises(OSError):
             query.sink_csv(path, sep="|")
@@ -149,10 +152,9 @@ def test_sink_csv_takes_its_options(tmp_path):
         assert sorted(p.name for p in tmp_path.iterdir()) == ["out.tsv", "p.csv"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no /dev/stdout")
 def test_sink_csv_writes_to_standard_output(tmp_path):
     program = "import quixote as qe; qe.sql('SELECT range AS i FROM range(100000)').sink_csv('/dev/stdout')"
-    if sys.platform == "win32":
-        pytest.skip("Windows has no /dev/stdout")
     done = subprocess.run([sys.executable, "-c", program], capture_output=True, check=True)
     assert done.stdout == ("i\n" + "".join(f"{i}\n" for i in range(100000))).encode()
 

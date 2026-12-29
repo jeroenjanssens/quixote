@@ -118,6 +118,7 @@ WINDOWS_SKIPS = MACOS_SKIPS | {
     ("test_parquet", "test_multi_file_descriptor_lifetime",
      "requires a file descriptor directory"),
     ("test_csv", "test_sql_reads_standard_input_from_a_regular_file", "Windows has no /dev/stdin"),
+    ("test_csv", "test_sink_csv_writes_to_standard_output", "Windows has no /dev/stdout"),
     ("test_file_errors", "test_reading_names_a_link_that_leads_nowhere", "needs symbolic links"),
     ("test_file_errors", "test_a_file_deleted_after_planning_is_named", "Windows does not delete an open file"),
     ("test_file_errors", "test_a_write_that_fails_halfway_names_the_file", "Windows has no limit for the size of a file"),
