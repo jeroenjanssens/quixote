@@ -79,6 +79,8 @@ compares the wheels of both versions with 1, 8 and 128 threads, over both sets o
 and the commit that we measured with a later one.
 `2026-12-28-engine-builds/` compares the packages of DuckDB and DataFusion with builds for our
 server's processor. `2026-12-28-clickbench-first-runs/` shows that first runs can take 6% longer on another day.
+`2026-12-29-quixote-0.6.0-and-0.7.0/` compares the wheels of both versions with 8 to 192 threads, in new
+processes and in later runs, once on a quiet machine and once with other work on it.
 
 `sweep/` and `rerun/` are history, not publishable results. They were
 recorded before the suite measured what other processes used during a run and
