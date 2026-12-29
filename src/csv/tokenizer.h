@@ -101,10 +101,10 @@ enum State : uint8_t {
 // Runs the machine over bytes[begin, end) from `start`. With `finish_row`, a row still open at `end` goes on to its
 // end, or to the end of `bytes`. With `at_eof`, the end of `bytes` is the end of the input: a row without a final
 // terminator ends there, and an open quote is an error. A run stops at its first fault, because nothing after one is
-// ever read.
+// ever read, and after `row_limit` rows, at the start of the next one.
 template <class Out>
 RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start start, const Dialect& dialect, Out& out,
-              bool finish_row = false, bool at_eof = false) {
+              bool finish_row = false, bool at_eof = false, uint64_t row_limit = UINT64_MAX) {
   using namespace machine;
   RunResult result;
   result.first_row_end = result.last_row_end = result.tail_start = begin;
@@ -181,8 +181,8 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
   uint64_t i = begin;
   const uint64_t limit = finish_row ? size : end;
   for (; i < limit; ++i) {
-    if (i >= end && (state == kRowStart || state == kCr)) {
-      // A \r\n that ends a row past the end of the run: the next row starts after the \n.
+    if ((i >= end || result.rows >= row_limit) && (state == kRowStart || state == kCr)) {
+      // A \r\n that ends the last row of the run: the next row starts after the \n.
       if (state == kCr && data[i] == '\n') {
         if (result.first_row_end == i) result.first_row_end = i + 1;
         if (result.last_row_end == i) result.last_row_end = i + 1;

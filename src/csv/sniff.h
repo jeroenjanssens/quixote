@@ -36,8 +36,11 @@ struct CsvOptions {
 
 struct Sniffed {
   Dialect dialect;
-  // Where the rows start: after a byte order mark and an Excel sep= line.
+  // Where the input's text starts: after a byte order mark and an Excel sep= line.
   uint64_t data_start = 0;
+  // Where the rows start, after the header, and the number of the line there, counted from 1.
+  uint64_t rows_start = 0;
+  uint64_t first_line = 1;
   bool header = false;
   std::vector<std::string> names;
   std::vector<CsvType> types;

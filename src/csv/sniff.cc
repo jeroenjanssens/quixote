@@ -53,6 +53,14 @@ struct Counts {
   throw EngineError(ErrorCode::Invalid, std::string(source) + " " + std::string(what));
 }
 
+// The number of the line that `offset` is on, counted from 1: \n, \r\n and a lone \r each end one.
+uint64_t LineAt(std::span<const char> bytes, uint64_t offset) {
+  uint64_t line = 1;
+  for (uint64_t i = 0; i < offset && i < bytes.size(); ++i)
+    line += bytes[i] == '\n' || (bytes[i] == '\r' && (i + 1 >= bytes.size() || bytes[i + 1] != '\n'));
+  return line;
+}
+
 bool StartsWith(std::span<const char> bytes, std::string_view prefix) {
   return bytes.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), bytes.begin());
 }
@@ -236,6 +244,19 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   dialect.columns = static_cast<uint32_t>(columns);
   dialect.max_line_size = options.max_line_size;
   sniffed.dialect = dialect;
+  sniffed.rows_start = start;
+  if (sniffed.header) {
+    // The rows start after the header, which must not be longer than a row may be.
+    Dialect header = reading;
+    header.max_line_size = options.max_line_size;
+    CountOnly none;
+    const auto run = Run(body, 0, body.size(), Start::kRow, header, none, false, whole, 1);
+    if (run.fault.problem == Problem::kLineTooLong)
+      Fail(source, "line " + std::to_string(LineAt(sample, run.fault.offset + start)) + " is longer than " +
+                       std::to_string(options.max_line_size) + " bytes; max_line_size allows more");
+    sniffed.rows_start = start + run.first_row_end;
+  }
+  sniffed.first_line = LineAt(sample, sniffed.rows_start);
   return sniffed;
 }
 

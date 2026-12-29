@@ -60,6 +60,13 @@ int main(int argc, char** argv) {
   }
   CHECK(Of("bom.csv").data_start == 3);
   CHECK(Of("plain.csv").data_start == 0);
+  CHECK(Of("plain.csv").rows_start == 23);
+  CHECK(Of("plain.csv").first_line == 2);
+  CHECK(Of("plain.csv", {.header = false}).rows_start == 0);
+  CHECK(Of("crlf.csv").rows_start == 24);
+  CHECK(Of("sep_line.csv").first_line == 3);
+  CHECK(Of("comment.csv", {.comment = '#'}).first_line == 3);
+  CHECK(Contains(Error("plain.csv", {.max_line_size = 10}), "line 1 is longer than 10 bytes"));
 
   // Dialects.
   CHECK(Of("semicolon.csv").dialect.delimiter == ';');

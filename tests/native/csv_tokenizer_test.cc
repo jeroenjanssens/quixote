@@ -224,6 +224,24 @@ int main() {
     CHECK(run.first_row_end == 9);
   }
 
+  // A row limit stops at the start of the next row, past a \r\n, and a run from there goes on.
+  {
+    std::string_view text = "a\r\n\"x\ny\"\r\nb\r\n# note\nc";
+    std::span<const char> bytes(text.data(), text.size());
+    const Dialect hash{.comment = '#', .has_comment = true};
+    Rows rows;
+    uint64_t at = 0;
+    for (int calls = 0; calls < 10 && at < text.size(); ++calls) {
+      Collect out{bytes, &hash};
+      const auto run = Run(bytes, at, text.size(), Start::kRow, hash, out, true, true, 1);
+      CHECK(run.rows <= 1);
+      rows.insert(rows.end(), out.rows.begin(), out.rows.end());
+      if (!run.row_ended) break;
+      at = run.last_row_end;
+    }
+    CHECK(rows == Expect({{"a"}, {"x\ny"}, {"b"}, {"c"}}));
+  }
+
   // Every boundary of the messy quirks gives the rows of one run.
   for (std::string_view text : {"a,b\n1,\"x,y\"\n2,\"p\nq\"\n", "a\r\n\"one\r\ntwo\"\r\n3\r\n", "a,b\r1,2\r\"x\ry\",3\r",
                                 "a\n\"\"\"\n\"\"\"\n\"\n", "a,b\n1,\"\n\n\"\n\n2,3", "\"a\nb\nc\"\n1\n\"\n\"\n"})

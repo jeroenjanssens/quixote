@@ -203,7 +203,7 @@ target_compile_definitions(quixote_interchange PRIVATE NANOARROW_DLL=)
 target_link_libraries(quixote_interchange PUBLIC Quixote::core)
 
 # CSV reading and writing need nothing beyond the core, so they are always built.
-add_library(quixote_csv STATIC src/csv/tokenizer.cc src/csv/values.cc src/csv/sniff.cc)
+add_library(quixote_csv STATIC src/csv/tokenizer.cc src/csv/values.cc src/csv/sniff.cc src/csv/file.cc)
 add_library(Quixote::csv ALIAS quixote_csv)
 set_target_properties(quixote_csv PROPERTIES EXPORT_NAME csv)
 target_include_directories(quixote_csv PRIVATE src)
