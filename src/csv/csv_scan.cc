@@ -1021,7 +1021,10 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
   planned->input = std::move(input);
   planned->options = options;
   planned->size = planned->input->size();
-  const uint64_t sample_size = std::min(planned->size, options.sample_bytes);
+  // A sample of a number of rows is cut to fit; one of the whole file cannot be.
+  const bool whole_file = options.sample_bytes == CsvOptions::kWholeFile;
+  const uint64_t sample_size =
+      std::min({planned->size, options.sample_bytes, whole_file ? planned->size : options.most_sample_bytes});
   if (sample_size > options.most_sample_bytes)
     throw EngineError(ErrorCode::ResourceLimit,
                       "CSV file '" + planned->input->path() + "' has " + std::to_string(sample_size) +

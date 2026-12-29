@@ -20,6 +20,14 @@ id int64  name utf8
 2         alan turing
 3         grace hopper
 
+# The quote is never the delimiter, though as one it would split the rows into more fields.
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/pipe_quoted.csv', quote = '|') ORDER BY id
+----
+id int64  name utf8
+1         a, b
+2         c
+
 # With the wrong delimiter each row is one field.
 query
 SELECT count(*) AS n, min(length("id;name;score;day;flag")) > 20 AS whole FROM read_csv('tests/fixtures/csv/semicolon.csv', delim = ',')

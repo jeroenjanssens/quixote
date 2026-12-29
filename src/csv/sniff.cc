@@ -135,7 +135,12 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   {
     const auto rest = sample.subspan(start);
     if (StartsWith(rest, "sep=") && rest.size() >= 6 && (rest[5] == '\n' || rest[5] == '\r')) {
-      if (!delimiter) delimiter = rest[4];
+      if (!delimiter) {
+        // The options refuse these as a delimiter; so does the file.
+        if (rest[4] == '\n' || rest[4] == '\r' || rest[4] == dialect.quote)
+          Fail(source, "has a sep= line whose delimiter is a line break or the quote");
+        delimiter = rest[4];
+      }
       start += 6;
       if (rest[5] == '\r' && rest.size() > 6 && rest[6] == '\n') ++start;
     }
@@ -152,9 +157,11 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   if (!delimiter) {
     // Only delimiters that split rows compete: those whose most common number of fields is 2 or more. The most rows
     // with that number win, then the higher number; a tie, or none that splits, keeps the comma.
-    delimiter = ',';
+    // The quote is never the delimiter.
+    delimiter = dialect.quote == ',' ? ';' : ',';
     uint64_t best_rows = 0, best_fields = 0;
     for (char candidate : {',', ';', '\t', '|'}) {
+      if (candidate == dialect.quote) continue;
       Dialect trial = dialect;
       trial.delimiter = candidate;
       trial.strict = false;

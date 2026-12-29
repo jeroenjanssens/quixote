@@ -170,7 +170,7 @@ def test_a_whole_file_sample_is_bounded_by_the_query_memory_limit(tmp_path):
     # Planning holds the sample outside of any query, so a file sampled whole may be at most a query's memory.
     path = tmp_path / "big.csv"
     path.write_text("a,b\n" + "1,x\n" * 400_000)
-    with make_runtime() as runtime, qe.Session(runtime, query_memory_limit=1 << 20) as session:
+    with make_runtime() as runtime, qe.Session(runtime, query_memory_limit=512 << 10) as session:
         with pytest.raises(MemoryError, match="give sample_size a number of rows"):
             session.scan_csv(path, sample_size=-1)
         count = session.scan_csv(path, sample_size=1000).group_by([], [qe.count_rows().alias("n")])

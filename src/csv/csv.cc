@@ -66,7 +66,7 @@ CsvOptions Internal(const CsvReadOptions& given) {
   }
   if (given.sample_size == -1) {
     // The sniffer counts one row more than it samples.
-    options.sample_rows = options.sample_bytes = std::numeric_limits<uint64_t>::max() - 1;
+    options.sample_rows = options.sample_bytes = CsvOptions::kWholeFile;
   } else if (given.sample_size <= 0) {
     Invalid("sample_size is a number of rows, or -1 for the whole file");
   } else {

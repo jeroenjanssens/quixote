@@ -28,7 +28,9 @@ struct CsvOptions {
   bool strict_mode = true;
   bool null_padding = true;
   bool latin1 = false;
-  // The sniffer reads this much of the start of the input, or this many rows if those come first.
+  // The sniffer reads this much of the start of the input, or this many rows if those come first. kWholeFile, for both,
+  // samples the whole input.
+  static constexpr uint64_t kWholeFile = std::numeric_limits<uint64_t>::max() - 1;
   uint64_t sample_bytes = uint64_t{1} << 20;
   uint64_t sample_rows = 20480;
   // The most bytes that the sample may have, which planning holds outside of any query: a session's query memory.

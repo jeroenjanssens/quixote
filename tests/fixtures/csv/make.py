@@ -49,6 +49,8 @@ FILES: dict[str, bytes] = {
     "tab.tsv": lines([r.replace(",", "\t") for r in [HEADER, *ROWS]]).encode(),
     "pipe.csv": lines([r.replace(",", "|") for r in [HEADER, *ROWS]]).encode(),
     "sep_line.csv": lines(["sep=;", *(r.replace(",", ";") for r in [HEADER, *ROWS])]).encode(),
+    # Fields quoted with |, which as a delimiter would split each row into more fields than the comma.
+    "pipe_quoted.csv": lines(["|id|,|name|", "|1|,|a, b|", "|2|,|c|"]).encode(),
     "backslash_escape.csv": lines(["id,name", '1,"say \\"hi\\""', '2,"back\\\\slash"']).encode(),
     "comment.csv": lines(["# exported 2024-01-02", HEADER, ROWS[0], "# a note", *ROWS[1:]]).encode(),
     # NULLs and text.
