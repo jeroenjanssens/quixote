@@ -26,6 +26,8 @@ SELECT * FROM 'tests/fixtures/csv/long_rows.csv'
 ----
 line 3 has 3 fields, but the header has 2
 
+# DuckDB sniffs one column here.
+skipif duckdb
 query
 SELECT * FROM read_csv('tests/fixtures/csv/long_rows.csv', strict_mode = false) ORDER BY a
 ----
@@ -36,11 +38,29 @@ a int64  b int64
 
 # A quote inside an unquoted field is a character.
 query
-SELECT id, text FROM 'tests/fixtures/csv/stray_quote.csv' WHERE id <> 2 ORDER BY id
+SELECT id, text FROM 'tests/fixtures/csv/inch_quote.csv' ORDER BY id
 ----
 id int64  text utf8
 1         "5"" pipe"
-3         plain
+2         plain
+
+# Spaces between a delimiter and a quote do not count.
+query
+SELECT id, name, n FROM 'tests/fixtures/csv/spaces_around_quotes.csv' ORDER BY id
+----
+id int64  name utf8  n int64
+1         x,y        2
+2         b          3
+
+# In a file of one column, a blank line is a NULL, also at the end, as in DuckDB.
+query
+SELECT x FROM 'tests/fixtures/csv/one_column_blank.csv' ORDER BY x NULLS LAST
+----
+x utf8
+a
+b
+NULL
+NULL
 
 # Text after a closing quote is an error, unless strict_mode is off. DuckDB keeps the quotes as text.
 skipif duckdb

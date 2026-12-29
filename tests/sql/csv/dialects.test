@@ -42,7 +42,13 @@ id int64  name utf8
 1         "say ""hi"""
 2         back\slash
 
-# Comments are off by default, so the comment line is the header.
+# Comments are off by default, so the comment line is the header, which has one field. DuckDB finds comments itself.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/comment.csv'
+----
+line 3 has 5 fields, but the header has 1
+
 query
 SELECT id, name FROM read_csv('tests/fixtures/csv/comment.csv', comment = '#') ORDER BY id
 ----
@@ -50,6 +56,14 @@ id int64  name utf8
 1         ada lovelace
 2         alan turing
 3         grace hopper
+
+# A comment ends at a lone \r too.
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/comment_cr.csv', comment = '#') ORDER BY id
+----
+id int64  name utf8
+1         a
+2         b
 
 query
 SELECT count(*) AS n FROM read_csv('tests/fixtures/csv/plain.csv', header = false)

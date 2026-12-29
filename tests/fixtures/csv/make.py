@@ -59,10 +59,15 @@ FILES: dict[str, bytes] = {
     "nul_bytes.csv": b"id,name\n1,a\x00b\n2,c\n",
     "invalid_utf8.csv": b"id,name\n1,ok\n2,caf\xe9\n",
     "utf16.csv": "id,name\n1,ada\n".encode("utf-16"),
+    "utf16_no_bom.csv": "id,name\n1,ada\n2,alan\n".encode("utf-16-le"),
     # Ragged rows and quotes.
     "short_rows.csv": lines(["a,b,c", "1,2,3", "4,5", "6"]).encode(),
     "long_rows.csv": lines(["a,b", "1,2", "3,4,5", "6,7"]).encode(),
     "stray_quote.csv": lines(["id,text", '1,5" pipe', '2,"a"b', "3,plain"]).encode(),
+    "inch_quote.csv": lines(["id,text", '1,5" pipe', "2,plain"]).encode(),
+    "spaces_around_quotes.csv": lines(["id,name,n", '1, "x,y" ,2', '2,"b",3']).encode(),
+    "one_column_blank.csv": lines(["x", "a", "", "b", ""]).encode(),
+    "comment_cr.csv": b"id,name\n# a note\r1,a\n2,b\n",
     "unterminated.csv": lines(["id,text", "1,fine", '2,"never', "closed", "3,x"]).encode(),
     "header_names.csv": lines(["a,,a,b,a", "1,2,3,4,5"]).encode(),
     "header_only.csv": lines(["a,b"]).encode(),
@@ -74,6 +79,10 @@ FILES: dict[str, bytes] = {
                         "false,-9223372036854775808,-inf,1970-01-01,2024-01-02T03:04:05.123456,2024-01-02 05:04:05+02:00,x",
                         "True,+5,.5,9999-12-31,2024-01-02 03:04,2024-01-02T03:04:05-01:30,"]).encode(),
     "big_integer.csv": lines(["n", "1", "9223372036854775808"]).encode(),
+    "big_and_fraction.csv": lines(["n", "9007199254740993", "0.5"]).encode(),
+    "times.csv": lines(["t,ns,day_or_time",
+                        "03:04,2024-01-02 03:04:05.123456789,2024-01-02",
+                        "23:59:59.5,2024-01-02 03:04:05.1,2024-01-02 03:04:05"]).encode(),
     "leading_zeros.csv": lines(["zip", "01234", "98765"]).encode(),
 }
 

@@ -25,20 +25,35 @@ SELECT * FROM 'tests/fixtures/csv/utf16.csv'
 ----
 is UTF-16
 
+# UTF-16 without a byte order mark has a NUL in every other byte.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/utf16_no_bom.csv'
+----
+is UTF-16
+
+skipif duckdb
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', max_line_size = 10)
+----
+line 1 is longer than 10 bytes
+
 skipif duckdb
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/empty.csv'
 ----
 is empty
 
-# The rows that a LIMIT needs come before the bad line, so there is no error.
+# The rows that a LIMIT needs come before the bad line, so there is no error. DuckDB checks every row.
+skipif duckdb
 query
 SELECT id, name FROM 'tests/fixtures/csv/invalid_utf8.csv' LIMIT 1
 ----
 id int64  name utf8
 1         ok
 
-# A query that does not read the bad column does not see it.
+# A query that does not read the bad column does not see it. DuckDB checks every row.
+skipif duckdb
 query
 SELECT count(*) AS n, sum(id) AS ids FROM 'tests/fixtures/csv/invalid_utf8.csv'
 ----

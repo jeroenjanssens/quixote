@@ -27,6 +27,24 @@ n decimal128(38, 0)
 1
 9223372036854775808
 
+# An integer that a double cannot hold exactly, next to a fraction, makes the column text.
+skipif duckdb
+query
+SELECT n FROM 'tests/fixtures/csv/big_and_fraction.csv' ORDER BY n
+----
+n utf8
+0.5
+9007199254740993
+
+# Times, nanoseconds, and a date alone in a timestamp column, which is midnight.
+skipif duckdb
+query
+SELECT t, ns, day_or_time FROM 'tests/fixtures/csv/times.csv' ORDER BY t
+----
+t time64(us)     ns timestamp(ns)                 day_or_time timestamp(us)
+03:04:00         2024-01-02 03:04:05.123456789  2024-01-02 00:00:00
+23:59:59.5       2024-01-02 03:04:05.1          2024-01-02 03:04:05
+
 # A leading zero makes a number text, as in DuckDB.
 query
 SELECT zip FROM 'tests/fixtures/csv/leading_zeros.csv' ORDER BY zip

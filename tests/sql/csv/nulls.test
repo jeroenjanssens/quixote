@@ -8,12 +8,13 @@ id int64  name utf8  score float64
 2         NULL       NULL
 3         x          1.5
 
+# Then an empty text is a value, which a number column does not fit, as in DuckDB.
 query
 SELECT id, name, score FROM read_csv('tests/fixtures/csv/empty_fields.csv', allow_quoted_nulls = false) ORDER BY id
 ----
-id int64  name utf8  score float64
+id int64  name utf8  score utf8
 1         NULL       NULL
-2         ""         NULL
+2         ""         ""
 3         x          1.5
 
 # In a typed column NA, N/A, NULL, null and None are NULL. In a text column they are text. DuckDB has no such list.

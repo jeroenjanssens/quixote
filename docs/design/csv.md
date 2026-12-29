@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
 
 Status: proposed 2026-12-29, for the goal in
 [CSV and the command line](../development-goal.md#csv-and-the-command-line).
-Revised after two adversarial review rounds. This page holds the
+Revised after three adversarial review rounds. This page holds the
 contracts. The code may change freely behind them.
 
 ## What already exists
@@ -120,23 +120,38 @@ Reading happens in two passes over each chunk:
    needs no column, as `count(*)`, there is no pass 2: pass 1 of the chosen
    run already has the rows and the first structural error.
 
-**Resolution without locks.** When a context finishes pass 1 of a chunk, it
-stores that with sequentially consistent ordering, then tries to advance the
-shared resolved front with compare-and-swap while the chunk after the front
-has finished pass 1, and wakes the query after each advance. Storing before
-checking means a chunk finished just after another context's check is seen by
-the one that finished it, so no wake-up is lost.
+**Resolution without locks.** One context at a time resolves, and none waits
+for that. When a context finishes pass 1 of a chunk, it stores that with
+sequentially consistent ordering and then tries to take an atomic resolver
+flag with an exchange. The context that gets it resolves chunks in order while
+the next one has finished pass 1, writing each chunk's start state, first row
+and first line, and publishing them with a release store of the front. It
+then clears the flag and checks once more whether the next chunk has finished
+pass 1, taking the flag again if so. A context that does not get the flag goes
+on with other work. Storing before checking, on both sides, means a chunk that
+finishes while another context resolves is seen by one of them, so no chunk is
+left unresolved and no wake-up is lost. Readers acquire the front before they
+read a chunk's start. The query is woken after each advance.
 
 **Bounded work in progress.** The chunks that are claimed and not released
 are at most twice the number of contexts. A context prefers pass 2 of the
-oldest resolved chunk to pass 1 of a new one, and the chunk at the resolved
-front is always admitted, so the bound never stops progress.
+oldest resolved chunk to pass 1 of a new one. The next chunk to be resolved,
+if no context has claimed it, is always admitted, so the bound never stops
+progress. Releasing a chunk that frees a place under the bound wakes the
+query.
+
+When the consumer may stop early (`end_row` is set, or the stage calls
+`CallerMayStop`), the scan admits one chunk at a time until resolution shows
+that the rows it has will not be enough, so `LIMIT 10` reads one chunk, not
+one per context.
 
 **Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
 of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
 returns `Yield`. A context returns `HasToRest` only when it has finished pass 1
-of every chunk it was admitted to and none of them is resolved, and the
-admission bound lets it claim no other. It returns nothing from `NextOrdinal`
+of every chunk it was admitted to and none of them is resolved, some chunk is
+still left to claim, and the admission bound lets it claim none. Once no chunk
+is left to claim, `HasToRest` is false, so `Next` can return `Finished`, and
+claiming the last chunk wakes the query. It returns nothing from `NextOrdinal`
 until its chunk is resolved. An ordered slot is taken only for a `Ready`
 batch, so a context that yields holds none. The scan's `KeepsOrderWithin`
 returns false, because a chunk of short rows holds more rows than the
@@ -167,15 +182,17 @@ type, invalid UTF-8) are stored with their row number, and the first error
   the file. Rows from there on are never read, so their errors never count:
   `SELECT * FROM 'f.csv' LIMIT 10` succeeds exactly when its first ten rows are
   good.
-- When the consumer reads every row, as an aggregate does, the query fails
-  with the first error in file order, whatever the timing.
+- When the consumer reads every row, as an aggregate does, the scan's error is
+  the first in file order, whatever the timing. Another operator of the query
+  can still fail first.
 - When the consumer stops early for another reason, such as a `LIMIT` after a
   filter or a join, a top-K bound, or a runtime filter, how far the scan has
   read when it stops depends on timing. The query then either succeeds, or
   fails with the first error in file order among the rows read. It never
   gives a wrong answer. Making this exact needs the pipeline to raise an error
   in place, when its ordered output reaches the error's row, and is left for
-  later.
+  later. No test in `tests/sql` may depend on such timing, because `--stress`
+  would make it flaky.
 
 Structural errors are checked for every row, also by `count(*)`. Conversion
 errors are checked only in the columns that the query converts, and only in
@@ -199,9 +216,15 @@ into the execution, and opening the plan a second time, as a self-join of
 `/dev/stdin` would, is an error rather than an empty result.
 
 Reading in order needs no dedicated context, which the pipeline could hold
-back. A context whose next chunk has not been read yet takes an atomic token,
-reads or inflates one chunk, releases the token and wakes the query. The
-bytes read ahead count against the bound on work in progress.
+back. A context whose next chunk has not been read yet starts the read with
+`StartIO`, or with `StartHostCall` for a pipe whose writer may never write, and
+waits without holding a CPU worker. Inflating is CPU work: a context takes an
+atomic token, inflates one chunk from bytes already read, releases the token
+and wakes the query. The bytes read ahead count against the bound on work in
+progress.
+
+`/dev/stdin` and `-` are CSV unless their content says Parquet, also when
+standard input is redirected from a regular file.
 
 When a query plans a file and when it runs it, the reader checks that the
 file's size, modification time and inode have not changed, and fails if they
@@ -224,8 +247,11 @@ The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
 - **Delimiter**: `,`, `;`, tab or `|`, whichever gives the most rows of an
   equal number of fields, counted with quotes respected, and then the most
   fields. On a tie, `,`.
-- **Quote** `"`. **Escape** `""`, unless given, or unless the sample has `\"`
-  inside quoted fields and no `""`.
+- **Quote** `"`. **Escape**: the sample is parsed with `""` and with a
+  backslash. A backslash is chosen only when the sample parses without error
+  with it and fails with `""`; otherwise `""`.
+- The sniffer accepts invalid UTF-8, which only makes a column text. The
+  error comes from conversion, if a query converts that value.
 - **Header**: given, or sniffed. The first row is a header if every column is
   text, or if some column of the first row does not fit the type that the rows
   below give that column. A file with one row is a header without rows. So a
@@ -282,14 +308,18 @@ value, and the options that fix it.
 ### NULLs
 
 - An empty field is NULL. A quoted empty field (`""`) is NULL too, as in
-  DuckDB, Arrow and pandas. `allow_quoted_nulls=false` makes it an empty text.
+  DuckDB, Arrow and pandas. `allow_quoted_nulls=false` makes it an empty text,
+  which, like any text, a typed column does not fit: the column becomes
+  `VARCHAR`, as in DuckDB.
 - In a typed column, a value of only spaces, and the exact texts `NA`, `N/A`,
   `NULL`, `null` and `None`, are NULL. They decide no type: a column whose
   values are `1`, `NA` and `3` is `BIGINT` with a NULL. In a text column they
   are text. A column of nothing but such tokens is text.
 - `nan` is a `DOUBLE` NaN, never a NULL.
-- `nullstr=[...]` replaces the token list, and `nullstr=''` keeps only the
-  empty field.
+- An explicit `nullstr='NA'` or `nullstr=['NA', '-']` replaces the token list
+  and applies to every column, text columns included, as in DuckDB. Only the
+  default list is limited to typed columns. `nullstr=''` keeps only the empty
+  field.
 - `types={'col': 'BIGINT'}` keeps the token list for that column.
   `types={'col': 'VARCHAR'}` makes the tokens text, as in any text column.
 
@@ -368,7 +398,9 @@ code that writes files moves from the Parquet library into the core for this.
   types, all_varchar, strict_mode, null_padding, comment, encoding,
   sample_size, max_line_size)`. The names are DuckDB's, so the same statement
   runs in both. The defaults differ where this page says so: `null_padding` is
-  on, and `nullstr` has the token list.
+  on, and `nullstr` has the token list. `strict_mode=false` appends text after
+  a closing quote (`"x"y` reads `xy`, as Python reads it), where DuckDB keeps
+  only `x`.
 - `FileScanOptions` gets the CSV options. They are comparable, because the
   options are part of the key under which a statement reuses a scan. The
   `inspect` and `write` hooks take the options. A registered file table keeps
