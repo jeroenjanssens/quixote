@@ -203,7 +203,8 @@ target_compile_definitions(quixote_interchange PRIVATE NANOARROW_DLL=)
 target_link_libraries(quixote_interchange PUBLIC Quixote::core)
 
 # CSV reading and writing need nothing beyond the core, so they are always built.
-add_library(quixote_csv STATIC src/csv/tokenizer.cc src/csv/values.cc src/csv/sniff.cc src/csv/file.cc src/csv/csv_scan.cc)
+add_library(quixote_csv STATIC src/csv/tokenizer.cc src/csv/values.cc src/csv/sniff.cc src/csv/file.cc src/csv/csv_scan.cc
+  src/csv/csv.cc)
 add_library(Quixote::csv ALIAS quixote_csv)
 set_target_properties(quixote_csv PROPERTIES EXPORT_NAME csv)
 target_include_directories(quixote_csv PRIVATE src)
@@ -231,12 +232,17 @@ if(BUILD_TESTING)
   target_include_directories(csv_scan_test PRIVATE src tests/support)
   target_link_libraries(csv_scan_test PRIVATE Quixote::csv)
   add_test(NAME csv_scan COMMAND csv_scan_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/csv)
+  add_executable(csv_api_test tests/native/csv_api_test.cc)
+  target_include_directories(csv_api_test PRIVATE src tests/support)
+  target_link_libraries(csv_api_test PRIVATE Quixote::csv)
+  add_test(NAME csv_api COMMAND csv_api_test)
+  set_tests_properties(csv_api PROPERTIES LABELS csv TIMEOUT 60)
   set_tests_properties(csv_sniff PROPERTIES LABELS csv TIMEOUT 60)
   set_tests_properties(csv_file PROPERTIES LABELS csv TIMEOUT 60)
   set_tests_properties(csv_scan PROPERTIES LABELS csv TIMEOUT 120)
 endif()
 
-install(TARGETS quixote_core quixote_thread_pool quixote_interchange EXPORT QuixoteTargets
+install(TARGETS quixote_core quixote_thread_pool quixote_interchange quixote_csv EXPORT QuixoteTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development)
 install(DIRECTORY include/quixote DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   COMPONENT Development)

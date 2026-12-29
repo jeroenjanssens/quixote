@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+// The public CSV API of include/quixote/csv.h.
+
+#include "quixote/csv.h"
+
+#include "csv/csv_scan.h"
+#include "csv/text.h"
+#include "pipeline.h"
+#include "query.h"
+#include "scan.h"
+#include <quixote/error.h>
+#include <limits>
+#include <string>
+
+namespace quixote {
+namespace {
+
+using detail::csv::CsvOptions;
+using detail::csv::CsvType;
+
+constexpr CsvType kTypes[] = {CsvType::kBoolean, CsvType::kBigint, CsvType::kDecimal, CsvType::kDouble,
+                              CsvType::kDate, CsvType::kTime, CsvType::kTimestamp, CsvType::kTimestampNs,
+                              CsvType::kTimestampTz, CsvType::kVarchar};
+
+[[noreturn]] void Invalid(const std::string& message) { throw EngineError(ErrorCode::Invalid, message); }
+
+CsvType CsvTypeOf(const std::string& column, const Type& type) {
+  for (CsvType kind : kTypes)
+    if (detail::csv::TypeOf(kind) == type) return kind;
+  Invalid("types: CSV cannot read column '" + column + "' as " + type.ToString() +
+          "; it reads BOOLEAN, BIGINT, DECIMAL(38, 0), DOUBLE, DATE, TIME, TIMESTAMP, TIMESTAMP WITH TIME ZONE and "
+          "VARCHAR");
+}
+
+CsvOptions Internal(const CsvReadOptions& given) {
+  CsvOptions options;
+  options.delimiter = given.delim;
+  options.quote = given.quote;
+  options.escape = given.escape;
+  options.comment = given.comment;
+  options.header = given.header;
+  options.nullstr = given.nullstr;
+  options.allow_quoted_nulls = given.allow_quoted_nulls;
+  for (const auto& [name, type] : given.types) options.types.emplace_back(name, CsvTypeOf(name, type));
+  options.all_varchar = given.all_varchar;
+  options.strict_mode = given.strict_mode;
+  options.null_padding = given.null_padding;
+  const std::string encoding = detail::FoldAscii(given.encoding);
+  if (encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
+    options.latin1 = true;
+  } else if (encoding != "utf-8" && encoding != "utf8") {
+    Invalid("encoding is 'utf-8' or 'latin-1', not '" + given.encoding + "'");
+  }
+  if (given.sample_size == -1) {
+    // The sniffer counts one row more than it samples.
+    options.sample_rows = options.sample_bytes = std::numeric_limits<uint64_t>::max() - 1;
+  } else if (given.sample_size <= 0) {
+    Invalid("sample_size is a number of rows, or -1 for the whole file");
+  } else {
+    options.sample_rows = static_cast<uint64_t>(given.sample_size);
+  }
+  if (given.max_line_size == 0) Invalid("max_line_size is a number of bytes");
+  options.max_line_size = given.max_line_size;
+  return options;
+}
+
+// The type that holds the values of both, or VARCHAR.
+CsvType Common(CsvType a, CsvType b) {
+  if (a == b) return a;
+  const auto rank = [](CsvType t) {
+    return t == CsvType::kBigint ? 1 : t == CsvType::kDecimal ? 2 : t == CsvType::kDouble ? 3 : 0;
+  };
+  if (rank(a) && rank(b)) return rank(a) > rank(b) ? a : b;
+  if ((a == CsvType::kTimestamp && b == CsvType::kTimestampNs) || (a == CsvType::kTimestampNs && b == CsvType::kTimestamp))
+    return CsvType::kTimestampNs;
+  return CsvType::kVarchar;
+}
+
+CsvType KindOf(const Type& type) {
+  for (CsvType kind : kTypes)
+    if (detail::csv::TypeOf(kind) == type) return kind;
+  return CsvType::kVarchar;
+}
+
+std::string Names(const Schema& schema) {
+  std::string names;
+  for (const auto& field : schema.fields) names += (names.empty() ? "" : ", ") + field.name;
+  return names;
+}
+
+Query FromScan(const Session& session, std::shared_ptr<detail::ScanPlan> scan) {
+  return detail::QueryAccess::Make(session, std::make_shared<detail::Input>(std::move(scan)));
+}
+
+}  // namespace
+
+Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options) {
+  return FromScan(session, detail::csv::MakeCsvScan(detail::csv::CsvInput::Open(path), Internal(options)));
+}
+
+Query ScanCsv(const Session& session, const std::vector<std::string>& paths, CsvReadOptions given) {
+  if (paths.empty()) Invalid("ScanCsv needs at least one path");
+  if (paths.size() == 1) return ScanCsv(session, paths[0], std::move(given));
+  const CsvOptions options = Internal(given);
+  std::vector<std::shared_ptr<detail::csv::CsvInput>> inputs;
+  std::vector<std::shared_ptr<detail::ScanPlan>> scans;
+  for (const auto& path : paths) {
+    inputs.push_back(detail::csv::CsvInput::Open(path));
+    scans.push_back(detail::csv::MakeCsvScan(inputs.back(), options));
+  }
+  // The names must agree; the types become the common ones.
+  const Schema& first = scans[0]->schema();
+  std::vector<CsvType> common;
+  for (const auto& field : first.fields) common.push_back(KindOf(field.type));
+  for (size_t i = 1; i < scans.size(); ++i) {
+    const Schema& schema = scans[i]->schema();
+    bool same = schema.fields.size() == first.fields.size();
+    for (size_t c = 0; same && c < first.fields.size(); ++c) same = schema.fields[c].name == first.fields[c].name;
+    if (!same)
+      Invalid("CSV file '" + paths[i] + "' has the columns (" + Names(schema) + "), but '" + paths[0] + "' has (" +
+              Names(first) + ")");
+    for (size_t c = 0; c < common.size(); ++c) common[c] = Common(common[c], KindOf(schema.fields[c].type));
+  }
+  CsvOptions typed = options;
+  typed.types.clear();
+  for (size_t c = 0; c < common.size(); ++c) typed.types.emplace_back(first.fields[c].name, common[c]);
+  std::optional<Query> query;
+  for (size_t i = 0; i < scans.size(); ++i) {
+    bool differs = false;
+    for (size_t c = 0; c < common.size(); ++c) differs |= KindOf(scans[i]->schema().fields[c].type) != common[c];
+    // The scan of a file whose types are not the common ones sniffs it again with those types given.
+    auto scan = differs ? detail::csv::MakeCsvScan(inputs[i], typed) : scans[i];
+    Query part = FromScan(session, std::move(scan));
+    query = query ? query->UnionAll(std::move(part)) : std::move(part);
+  }
+  return *query;
+}
+
+}  // namespace quixote

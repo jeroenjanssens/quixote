@@ -495,6 +495,11 @@ code that writes files moves from the Parquet library into the core for this.
   ExecutionOptions)` and `EnableCsvSql(session)`. The library is `quixote_csv`,
   built by default and installed with the SDK. It depends on the core, and on
   zlib-ng only if measurement chooses it.
+- Several files are read one after another. Their column names must agree, and
+  each file is sniffed: a column gets the type that holds its values in every
+  file (BIGINT, DECIMAL and DOUBLE widen to the larger, other pairs make
+  VARCHAR), and a file whose sniffed types differ is sniffed again with those
+  types given. `sample_size=-1` samples the whole file.
 - Python: `qe.scan_csv(path, **options)` and `Query.sink_csv(path,
   **options)`, with the same options as SQL.
 - ADBC: through SQL.
