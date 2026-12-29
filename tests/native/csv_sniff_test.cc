@@ -67,6 +67,25 @@ int main(int argc, char** argv) {
   CHECK(Of("sep_line.csv").first_line == 3);
   CHECK(Of("comment.csv", {.comment = '#'}).first_line == 3);
   CHECK(Contains(Error("plain.csv", {.max_line_size = 10}), "line 1 is longer than 10 bytes"));
+  {
+    // A fault in the header, which the scan never reads, and a quote that opens after a sep= line.
+    auto text = [](std::string_view csv, const CsvOptions& options = {}) {
+      return Sniff({csv.data(), csv.size()}, true, options, "inline");
+    };
+    auto error = [&](std::string_view csv, const CsvOptions& options = {}) -> std::string {
+      try {
+        text(csv, options);
+      } catch (const quixote::EngineError& e) {
+        return e.what();
+      }
+      return {};
+    };
+    CHECK(Contains(error("\"a\"b,c\n1,2\n"), "line 1: text after the closing quote"));
+    CHECK(text("\"a\"b,c\n1,2\n", {.strict_mode = false}).names[0] == "ab");
+    CHECK(text("\"a\"\"b\",c\n1,2\n").names[0] == "a\"b");
+    CHECK(Contains(error("sep=;\n\"id;name\n1;a\n"), "quote on line 2"));
+    CHECK(Contains(error("\xef\xbb\xbf\"id,name\n1,a\n"), "quote on line 1"));
+  }
 
   // Dialects.
   CHECK(Of("semicolon.csv").dialect.delimiter == ';');

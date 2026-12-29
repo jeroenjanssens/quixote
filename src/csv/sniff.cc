@@ -150,7 +150,8 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     if (ReadsCleanly(body, whole, backslash) && !ReadsCleanly(body, whole, dialect)) dialect.escape = '\\';
   }
 
-  // The first rows, read leniently: a fault is the scan's to report, with its line.
+  // The first rows, read leniently: a fault in a row is the scan's to report, with its line, and one in the header is
+  // reported below.
   Dialect reading = dialect;
   reading.strict = false;
   Rows first{body, &reading, options.sample_rows + 1};
@@ -160,10 +161,7 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     const bool open = run.fault.problem == Problem::kUnterminated || (run.end == Start::kQuoted && run.open_quote_here);
     if (open) {
       const uint64_t quote = run.fault.problem == Problem::kUnterminated ? run.fault.offset : run.open_quote;
-      uint64_t line = 1;
-      for (uint64_t i = 0; i < quote; ++i)
-        line += body[i] == '\n' || (body[i] == '\r' && (i + 1 >= body.size() || body[i + 1] != '\n'));
-      Fail(source, "has a quote on line " + std::to_string(line) + " that is never closed" +
+      Fail(source, "has a quote on line " + std::to_string(LineAt(sample, start + quote)) + " that is never closed" +
                        (whole ? std::string() : " in its first " + std::to_string(sample.size()) + " bytes"));
     }
     if (!whole) Fail(source, "has no line break in its first " + std::to_string(sample.size()) + " bytes");
@@ -246,14 +244,20 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   sniffed.dialect = dialect;
   sniffed.rows_start = start;
   if (sniffed.header) {
-    // The rows start after the header, which must not be longer than a row may be.
+    // The rows start after the header, which the scan never reads, so its faults are reported here: one longer than a
+    // row may be, and in strict mode text after a closing quote.
     Dialect header = reading;
     header.max_line_size = options.max_line_size;
+    header.strict = options.strict_mode;
+    header.columns = 0;
     CountOnly none;
     const auto run = Run(body, 0, body.size(), Start::kRow, header, none, false, whole, 1);
+    const std::string line = std::to_string(LineAt(sample, run.fault.offset + start));
     if (run.fault.problem == Problem::kLineTooLong)
-      Fail(source, "line " + std::to_string(LineAt(sample, run.fault.offset + start)) + " is longer than " +
-                       std::to_string(options.max_line_size) + " bytes; max_line_size allows more");
+      Fail(source, "line " + line + " is longer than " + std::to_string(options.max_line_size) +
+                       " bytes; max_line_size allows more");
+    if (run.fault.problem == Problem::kTextAfterQuote)
+      Fail(source, "line " + line + ": text after the closing quote of a field; strict_mode=false keeps it");
     sniffed.rows_start = start + run.first_row_end;
   }
   sniffed.first_line = LineAt(sample, sniffed.rows_start);

@@ -3,6 +3,7 @@
 #include "c_locale.h"
 #include "temporal.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -203,13 +204,24 @@ bool ParseDouble(std::string_view text, double& out, NumberShape* shape) {
     if (magnitude > 309 || magnitude < -323) return false;
     size_t last = all;
     while (last > k && digit_at(last - 1) == 0) --last;
-    std::string normal = "0.";
-    normal.reserve(last - k + 12);
-    for (size_t d = k; d < last; ++d) normal += static_cast<char>('0' + digit_at(d));
-    normal += 'e';
-    normal += std::to_string(magnitude);
+    // "0.", the digits, "e", at most four characters of magnitude and the NUL: on the stack unless the digits are many.
+    const size_t length = 2 + (last - k) + 1 + 4 + 1;
+    char small[160];
+    std::string large;
+    char* normal = small;
+    if (length > sizeof(small)) {
+      large.resize(length);
+      normal = large.data();
+    }
+    char* out = normal;
+    *out++ = '0';
+    *out++ = '.';
+    for (size_t d = k; d < last; ++d) *out++ = static_cast<char>('0' + digit_at(d));
+    *out++ = 'e';
+    out = std::to_chars(out, normal + length - 1, magnitude).ptr;
+    *out = '\0';
     char* stop = nullptr;
-    value = CNumericLocale::Get().ToDouble(normal.c_str(), &stop);
+    value = CNumericLocale::Get().ToDouble(normal, &stop);
   }
   if (negative) value = -std::fabs(value);
   if (!std::isfinite(value) || (value == 0 && nonzero)) return false;

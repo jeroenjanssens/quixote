@@ -195,7 +195,6 @@ int main() {
   CHECK(IsValidUtf8("ädä 日本 🦆 plain ascii text"));
   for (std::string_view bad : {"caf\xe9", "\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe6\x97", "\x80", "\xff"})
     CHECK(!IsValidUtf8(bad));
-  CHECK(ValidUtf8Prefix("abcdefghij\xe9") == 10);
   for (int round = 0; round < 200000; ++round) {
     std::string text;
     const size_t length = random() % 24;
@@ -203,7 +202,7 @@ int main() {
       const uint64_t pick = random() % 8;
       text += static_cast<char>(pick < 4 ? 'a' + random() % 26 : pick < 6 ? 0x80 + random() % 64 : 0xC0 + random() % 64);
     }
-    CHECK(ValidUtf8Prefix(text) == NaiveValidPrefix(text));
+    CHECK(IsValidUtf8(text) == (NaiveValidPrefix(text) == text.size()));
   }
   {
     std::string out;

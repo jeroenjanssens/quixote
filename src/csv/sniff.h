@@ -47,7 +47,8 @@ struct Sniffed {
 };
 
 // `sample` is the start of the input; `whole` says that it is all of it. `source` names the input in errors. Throws
-// EngineError(Invalid) for an empty input, UTF-16, and options that do not fit the input.
+// EngineError(Invalid) for an empty input, UTF-16, a quote in the first row that never closes, a fault in the header,
+// a header name that is not valid UTF-8 without encoding='latin-1', and options that do not fit the input.
 Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& options, std::string_view source);
 
 // Whether a field is NULL in a column of this type, before conversion. `quoted` says that it was quoted.

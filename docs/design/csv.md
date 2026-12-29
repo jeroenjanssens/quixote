@@ -294,8 +294,12 @@ The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
 - **Quote** `"`. **Escape**: the sample is parsed with `""` and with a
   backslash. A backslash is chosen only when the sample parses without error
   with it and fails with `""`; otherwise `""`.
-- The sniffer accepts invalid UTF-8, which only makes a column text. The
-  error comes from conversion, if a query converts that value.
+- The sniffer accepts invalid UTF-8 in rows, which only makes a column text.
+  The error comes from conversion, if a query converts that value. A header
+  name that is not valid UTF-8 is an error of the sniffer, unless
+  `encoding='latin-1'` is given.
+- The scan never reads the header, so the sniffer reports its faults: a header
+  longer than `max_line_size`, and in strict mode text after a closing quote.
 - **Header**: given, or sniffed. The first row is a header if every column is
   text, or if some column of the first row does not fit the type that the rows
   below give that column. A file with one row is a header without rows. So a
@@ -387,7 +391,9 @@ tokenized. NUL bytes are kept.
   line where it opened.
 - An empty header name becomes `column<n>`, with `n` its position from 0, and
   without a header every column is named so. A name that comes again gets `_1`,
-  `_2` and so on. Both are as in DuckDB.
+  `_2` and so on. Both are as in DuckDB. Names compare without regard to ASCII
+  case, as SQL compares them, so `a` and `A` repeat each other, and the names
+  in `types` match the same way.
 - A header without rows gives no rows, and its columns are `VARCHAR`. An empty
   file is an error.
 - `comment='#'` skips lines that start with `#`. Comments are off by default.

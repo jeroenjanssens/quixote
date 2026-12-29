@@ -1,60 +1,25 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Text of CSV fields: UTF-8 validation, and Latin-1 to UTF-8.
+// Text of CSV fields: UTF-8 validation, Latin-1 to UTF-8, and how names compare.
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include "utf8_check.h"
+
+namespace quixote::detail {
+// Of src/sql/catalog.h, which is heavy to include here.
+std::string FoldAscii(std::string_view text);
+}  // namespace quixote::detail
 
 namespace quixote::detail::csv {
 
-// The length of the valid UTF-8 prefix of `text`: all of it when it is valid. Overlong forms, surrogates and code
-// points beyond U+10FFFF are invalid.
-inline size_t ValidUtf8Prefix(std::string_view text) {
-  const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
-  const size_t size = text.size();
-  size_t i = 0;
-  while (i < size) {
-    // Eight ASCII bytes at a time.
-    while (i + 8 <= size) {
-      uint64_t word;
-      __builtin_memcpy(&word, bytes + i, 8);
-      if (word & 0x8080808080808080ULL) break;
-      i += 8;
-    }
-    if (i >= size) break;
-    const unsigned char c = bytes[i];
-    if (c < 0x80) {
-      ++i;
-      continue;
-    }
-    size_t length;
-    unsigned char low = 0x80, high = 0xBF;
-    if (c >= 0xC2 && c <= 0xDF) {
-      length = 2;
-    } else if (c >= 0xE0 && c <= 0xEF) {
-      length = 3;
-      if (c == 0xE0) low = 0xA0;
-      if (c == 0xED) high = 0x9F;
-    } else if (c >= 0xF0 && c <= 0xF4) {
-      length = 4;
-      if (c == 0xF0) low = 0x90;
-      if (c == 0xF4) high = 0x8F;
-    } else {
-      return i;
-    }
-    if (i + length > size) return i;
-    if (bytes[i + 1] < low || bytes[i + 1] > high) return i;
-    for (size_t k = 2; k < length; ++k)
-      if (bytes[i + k] < 0x80 || bytes[i + k] > 0xBF) return i;
-    i += length;
-  }
-  return size;
+// Whether `text` is well-formed UTF-8, by the core's check, which has SIMD versions.
+inline bool IsValidUtf8(std::string_view text) {
+  return ValidUtf8(reinterpret_cast<const uint8_t*>(text.data()), text.size());
 }
-
-inline bool IsValidUtf8(std::string_view text) { return ValidUtf8Prefix(text) == text.size(); }
 
 inline void AppendLatin1AsUtf8(std::string_view text, std::string& out) {
   for (const char byte : text) {
@@ -68,12 +33,7 @@ inline void AppendLatin1AsUtf8(std::string_view text, std::string& out) {
   }
 }
 
-// ASCII letters in lower case, others as they are: how SQL names compare.
-inline std::string FoldAscii(std::string_view text) {
-  std::string out(text);
-  for (char& c : out)
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  return out;
-}
+// ASCII letters in lower case, others as they are: the function with which SQL compares names.
+using quixote::detail::FoldAscii;
 
 }  // namespace quixote::detail::csv
