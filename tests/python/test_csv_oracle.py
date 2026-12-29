@@ -9,6 +9,7 @@ and '' in Python, and a short row is padded with NULLs, so Python's rows are com
 
 import csv
 import io
+import os
 import random
 
 import duckdb
@@ -61,12 +62,20 @@ def python_rows(text, delim, quote, columns):
     return rows[1:]
 
 
+# More seeds for a longer run, as QUIXOTE_CSV_ORACLE_SEEDS=400. Pull requests run the first few.
+SEEDS = int(os.environ.get("QUIXOTE_CSV_ORACLE_SEEDS", "8"))
+
+
+def cells(table, columns):
+    return [tuple(row) for row in zip(*(table.column(c).to_pylist() for c in range(columns)))]
+
+
 def text_rows(table, columns):
-    return [tuple("" if v is None else v for v in row) for row in zip(*(table.column(c).to_pylist()
-                                                                         for c in range(columns)))]
+    """Python's csv module has no NULL, so it is compared with NULL as ''."""
+    return [tuple("" if v is None else v for v in row) for row in cells(table, columns)]
 
 
-@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seed", range(SEEDS))
 def test_quixote_reads_random_files_as_python_and_duckdb_do(tmp_path, seed):
     rng = random.Random(seed)
     with make_runtime() as runtime, qe.Session(runtime) as session:
@@ -75,9 +84,11 @@ def test_quixote_reads_random_files_as_python_and_duckdb_do(tmp_path, seed):
             path = tmp_path / f"f{i}.csv"
             path.write_bytes(text.encode())
             want = python_rows(text, delim, quote, columns)
-            options = dict(delim=delim, quote=quote, escape=quote, header=True, all_varchar=True, null_padding=True)
-            got = text_rows(pa.table(session.scan_csv(path, **options).collect()), columns)
-            assert got == want, (seed, i, text)
+            # A quoted empty field is '', and NULL is only an unquoted empty field or the padding of a short row.
+            options = dict(delim=delim, quote=quote, escape=quote, header=True, all_varchar=True, null_padding=True,
+                           allow_quoted_nulls=False)
+            table = pa.table(session.scan_csv(path, **options).collect())
+            assert text_rows(table, columns) == want, (seed, i, text)
             # A count needs no column, and comes from the first pass alone.
             counted = pa.table(session.scan_csv(path, **options).group_by([], [qe.count_rows().alias("n")])
                                .collect())["n"][0].as_py()
@@ -86,9 +97,9 @@ def test_quixote_reads_random_files_as_python_and_duckdb_do(tmp_path, seed):
             q = quote.replace("'", "''")
             relation = duckdb.sql(f"SELECT * FROM read_csv('{path}', delim = '{escaped}', quote = '{q}', "
                                   f"escape = '{q}', header = true, all_varchar = true, null_padding = true, "
-                                  f"strict_mode = false, parallel = false, comment = '')")
-            duck = text_rows(relation.to_arrow_table(), columns)
-            assert got == duck, (seed, i, text)
+                                  f"allow_quoted_nulls = false, strict_mode = false, parallel = false, comment = '')")
+            # NULL apart from ''.
+            assert cells(table, columns) == cells(relation.to_arrow_table(), columns), (seed, i, text)
 
 
 def lenient_file(rng):
@@ -110,7 +121,7 @@ def lenient_file(rng):
     return "\n".join(lines) + "\n", columns
 
 
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", range(max(SEEDS // 2, 1)))
 def test_lenient_reading_matches_python(tmp_path, seed):
     rng = random.Random(seed)
     with make_runtime() as runtime, qe.Session(runtime) as session:

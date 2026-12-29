@@ -590,14 +590,18 @@ Thrift headers), so the budget is tight. The plan:
 
 | What | Oracle |
 |---|---|
-| Quoting, line endings, BOM, delimiters, embedded line breaks, escaped quotes, short rows | Python's `csv` module, and DuckDB with `all_varchar`, explicit `delim`, `quote`, `escape`, `null_padding`, `parallel=false` and `allow_quoted_nulls=false` |
+| Quoting, line endings, delimiters, embedded line breaks, escaped quotes, short rows | Python's `csv` module, and DuckDB with `all_varchar`, explicit `delim`, `quote`, `escape`, `null_padding`, `allow_quoted_nulls=false`, `parallel=false` and `comment=''` |
+| Text after a closing quote, quotes inside fields (`strict_mode=false`) | Python's `csv` module with its defaults |
 | Types and NULL tokens | The table above. DuckDB where it agrees; `skipif duckdb` with the reason where it does not |
 | Errors and their line numbers | The policy above |
 | Benchmark queries | DuckDB through csv-cli-bench |
 
-Generated tests (`tests/python/test_csv_generated.py`, fixed seeds in pull
-requests and a new one each night) write files with only the quirks of the
-first row of this table, on which the oracles agree, and compare the fields as
-text. Native tests read every fixture with
+Generated tests (`tests/python/test_csv_oracle.py`) write random files with
+the quirks of the first two rows of this table and compare the fields as text,
+and a count. Quixote and DuckDB are compared with NULL apart from `''`; Python,
+which has no NULL, with NULL as `''`. Spaces alone after a closing quote are
+left out of the lenient files, because they do not count here and Python keeps
+them. Pull requests run 8 seeds; `QUIXOTE_CSV_ORACLE_SEEDS=400` runs more. The
+nightly workflow builds no Python package, so it does not run them yet. Native tests read every fixture with
 chunks of 64 bytes, starting the chunk search at every byte offset, including
 the Latin-1 and NUL-byte fixtures, and compare with a read in one chunk.
