@@ -2,25 +2,13 @@
 #pragma once
 #include <cstddef>
 #include <cstdio>
-#include <functional>
 #include <memory>
 #include <memory_resource>
 #include <span>
-#include <string>
 #include <vector>
+#include "write_file.h"
 
 namespace quixote::detail::parquet_write {
-class ByteBuffer;
-// Normal methods run on the I/O executor. Cancellation is nonblocking and may
-// run concurrently; destruction removes unpublished data after accepted I/O drains.
-class WriteFile {
- public:
-  virtual ~WriteFile() = default;
-  virtual void Write(std::span<const std::byte>) = 0;
-  virtual void WriteMany(std::span<const ByteBuffer>);
-  virtual void Finish() = 0;
-  virtual void RequestCancel() noexcept = 0;
-};
 // Data chunks are published in order. Spool their compact indexes so only
 // one column's page statistics need to fit in the writer's working grant.
 // The first ones stay in memory. Most files have no more, and need no temporary file then.
@@ -38,5 +26,4 @@ class IndexSpool {
   std::pmr::vector<std::byte> memory_;
   std::unique_ptr<std::FILE, Close> file_;
 };
-std::shared_ptr<WriteFile> OpenWriteFile(const std::string& path, bool overwrite, std::function<bool()> cancelled = {});
 }  // namespace quixote::detail::parquet_write

@@ -4427,7 +4427,7 @@ void EnableParquetSql(Session& session) {
     wo.overwrite = overwrite;
     wo.compression_level = compression_level;
     if (!compression.empty()) wo.compression = detail::ParquetCodec(compression).value();  // The parser has checked it.
-    return detail::parquet_write::StartWrite(query, detail::parquet_write::OpenWriteFile(path, wo.overwrite, cancelled),
+    return detail::parquet_write::StartWrite(query, detail::OpenWriteFile(path, wo.overwrite, cancelled),
                                              wo, options);
   };
   detail::CatalogAccess::SetFormatHooks(session, "parquet", std::move(hooks));

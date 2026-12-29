@@ -1584,7 +1584,7 @@ void Bind(nb::module_& module) {
       }
       return Run([&] {
         using namespace detail::parquet_write;
-        return StartWrite(*self.value, OpenWriteFile(native_path, overwrite), options, execution);
+        return StartWrite(*self.value, detail::OpenWriteFile(native_path, overwrite), options, execution);
       });
 #else
       throw EngineError(ErrorCode::NotImplemented, "Quixote was built without Parquet support");

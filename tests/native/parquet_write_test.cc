@@ -69,7 +69,9 @@ void WriteSegments(const std::filesystem::path& dir) {
     auto& part = parts.emplace_back(parts.get_allocator().resource());
     part.Push(std::byte(c));
   }
-  file->WriteMany(parts);
+  std::vector<std::span<const std::byte>> views;
+  for (const auto& part : parts) views.push_back(part.view());
+  file->WriteMany(views);
   CHECK(!std::filesystem::exists(path));
   file->Finish();
   std::ifstream input(path);

@@ -29,7 +29,7 @@
 #include "runtime_factory.h"
 #include "test_platform.h"
 #include "nested_copy.h"
-#include "parquet/output_file.h"
+#include "output_file.h"
 #include "utf8.h"
 #include "vendor/parquet/parquet_types.h"
 #include "vendor/thrift/protocol/TCompactProtocol.h"
@@ -540,7 +540,7 @@ void Cancels(const std::shared_ptr<Runtime>& runtime) {
   MemoryOutput file;
   file.caller = {};
   file.on_finish = [&](const CancelToken& cancel) { kept = cancel; };
-  detail::parquet_write::HostWriteFile target(file);
+  detail::HostWriteFile target(file);
   target.Finish();
   target.RequestCancel();
   CHECK(target.finish_called() && !target.finish_error() && !kept.cancelled());

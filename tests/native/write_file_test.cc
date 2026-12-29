@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "parquet/write.h"
-#include "parquet/write_file.h"
+#include "write_file.h"
+#include "parquet/index_spool.h"
 #include "quixote/parquet.h"
 #include "array_fixture.h"
 #include "quixote/error.h"
@@ -18,6 +19,7 @@
 #include "test_platform.h"
 
 using namespace quixote;
+using namespace quixote::detail;
 using namespace quixote::detail::parquet_write;
 
 namespace {
