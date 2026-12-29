@@ -3,6 +3,7 @@
 #include "csv/resolve.h"
 #include "csv/text.h"
 #include "csv/values.h"
+#include "file_error.h"
 #include "memory.h"
 #include "runtime.h"
 #include "scan.h"
@@ -10,8 +11,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <functional>
 #include <limits>
+#include <memory_resource>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -80,13 +81,17 @@ struct Chunk {
   std::atomic<bool> tokenized{false};
   std::atomic<bool> done{false};  // pass 2 has converted what it will
   uint64_t begin = 0, end = 0;    // absolute
-  Buffer bytes;                   // [begin, end)
+  Buffer bytes;                   // [begin, end), until pass 2 gives the chunk back
   RunResult runs[2];              // from Start::kRow and Start::kQuoted, absolute
   uint64_t lines = 0;
+  // Of each run, lines before its open row and before its open quote, counted in the chunk. Resolution needs them
+  // after the chunk's bytes may be gone.
+  uint64_t tail_lines[2] = {0, 0}, quote_lines[2] = {0, 0};
   // Set by resolution.
   ChunkStart start;
   uint64_t first_line = 0;
   const char* data() const { return reinterpret_cast<const char*>(bytes.data()); }
+  const RunResult& chosen() const { return runs[start.start == Start::kQuoted]; }
 };
 
 // One field of a row in a batch, relative to the bytes it was read from.
@@ -96,14 +101,17 @@ struct FieldRef {
   bool present = false;
 };
 
+template <class T>
+using PmrVector = std::pmr::vector<T>;
+
 class State final : public ScanState {
  public:
   State(std::shared_ptr<const Planned> plan, std::shared_ptr<QueryBudget> budget, const ScanProjection& projection,
         size_t contexts)
-      : plan_(std::move(plan)), budget_(std::move(budget)), filtering_(projection.filtering),
-        filters_(projection.filters), outputs_(projection.outputs), end_row_(projection.end_row),
-        chunks_(std::make_unique<Chunk[]>(plan_->chunks)), contexts_(contexts), resolver_(plan_->sniffed.dialect),
-        line_base_(plan_->sniffed.first_line) {
+      : plan_(std::move(plan)), budget_(std::move(budget)), resource_(std::make_shared<BudgetResource>(budget_)),
+        filtering_(projection.filtering), filters_(projection.filters), outputs_(projection.outputs),
+        end_row_(projection.end_row), chunks_(std::make_unique<Chunk[]>(plan_->chunks)),
+        resolver_(plan_->sniffed.dialect), line_base_(plan_->sniffed.first_line) {
     // The columns to convert, each once, and where each slot of the projection finds its column.
     const size_t columns = plan_->schema.fields.size();
     slot_of_.assign(columns, kNone);
@@ -114,7 +122,15 @@ class State final : public ScanState {
       }
     };
     for (size_t column : filters_) want(column);
+    filter_slots_ = filtering_ ? wanted_.size() : 0;
     for (size_t column : outputs_) want(column);
+    // A count needs no field: the rows that pass 1 counted are enough, unless short rows are errors.
+    counts_only_ = wanted_.empty() && plan_->options.null_padding;
+    // The field index of a batch stays near 16 MiB however many columns are converted.
+    batch_rows_ = std::clamp<uint64_t>((uint64_t{16} << 20) / (sizeof(FieldRef) * std::max<size_t>(wanted_.size(), 1)),
+                                       256, kBatchRows);
+    contexts_.reserve(contexts);
+    for (size_t i = 0; i < contexts; ++i) contexts_.emplace_back(resource_.get());
     plan_->input->CheckUnchanged();
   }
 
@@ -125,7 +141,7 @@ class State final : public ScanState {
     if (c.reading) return false;
     if (c.holding != kNone && !TailBlocked(c)) return false;
     if (c.claimed != kNone) return false;
-    if (CanTake() || CanClaim()) return false;
+    if (CanTake() || CanClaim(claimed_.load(std::memory_order_acquire))) return false;
     if (Throwable()) return false;
     if (c.holding == kNone && AllTaken()) return false;
     return true;
@@ -142,9 +158,11 @@ class State final : public ScanState {
 
   ScanResult Next(QueryState& query, size_t index, uint64_t max_rows, ScanWork&) override {
     auto& c = contexts_[index];
+    c.pending_outputs = false;
     if (c.reading) {
       c.reading = false;
-      FinishRead(c);
+      if (c.claimed != kNone) chunks_[c.claimed].bytes = std::move(c.read_buffer).Freeze().Slice(c.read_skip, c.read_size);
+      else c.tail = std::move(c.read_buffer).Freeze().Slice(0, c.read_size);
     }
     if (c.claimed != kNone) {
       // Pass 1 of the chunk it read: a bounded piece of work.
@@ -155,47 +173,60 @@ class State final : public ScanState {
     for (;;) {
       if (Throwable()) Throw();
       if (c.holding != kNone) {
-        if (auto result = Convert(query, c, max_rows)) return *result;
-        if (c.holding != kNone) break;  // waiting for its last row to be verified
+        if (auto result = Convert(query, index, max_rows)) return *result;
+        if (c.reading) return {ScanStatus::Waiting, {}, 0, 0};  // reads a row that goes on past the chunk
+        if (c.holding != kNone) break;                          // waits for that row to be verified
         continue;
       }
       if (TryTake(c)) continue;
       break;
     }
-    if (CanClaim()) {
-      const uint64_t k = claimed_.fetch_add(1, std::memory_order_acq_rel);
-      if (k < plan_->chunks) {
-        if (k + 1 == plan_->chunks) query.Wake();
-        StartRead(query, index, k);
-        return {ScanStatus::Waiting, {}, 0, 0};
-      }
+    if (const uint64_t k = TryClaim(); k != kNone) {
+      if (k + 1 == plan_->chunks) query.Wake();
+      StartRead(query, index, k);
+      return {ScanStatus::Waiting, {}, 0, 0};
     }
     if (c.holding == kNone && AllTaken() && error_row_.load(std::memory_order_acquire) == kNone)
       return {ScanStatus::Finished, {}, 0, 0};
     return {ScanStatus::Waiting, {}, 0, 0};
   }
 
-  std::optional<std::span<const Column>> BorrowOutput(size_t index, uint32_t) override { return Outputs(index); }
+  std::optional<std::span<const Column>> BorrowOutput(size_t index, uint32_t rows) override {
+    auto& c = contexts_[index];
+    if (c.pending_outputs) ConvertOutputs(c, rows, {}, true);
+    return std::span<const Column>(c.outputs);
+  }
   ScanOutput Hydrate(size_t index, uint32_t rows, std::span<const uint32_t> selection) override {
-    return {Outputs(index), selection.size() == rows};
+    auto& c = contexts_[index];
+    if (c.pending_outputs) ConvertOutputs(c, rows, selection, false);
+    // Full columns: the rows that the filter dropped are NULL and were never parsed.
+    return {std::span<const Column>(c.outputs), false};
   }
 
  private:
   struct alignas(64) Context {
+    explicit Context(std::pmr::memory_resource* resource)
+        : fields(resource), row_begin(resource), row_fields(resource), selected(resource) {}
     bool reading = false;
     uint64_t claimed = kNone;  // read, waiting for pass 1
     MutableBuffer read_buffer;
-    uint64_t read_from = 0;    // absolute offset of read_buffer's first byte
-    uint64_t holding = kNone;  // the chunk it converts
-    uint64_t at = 0;           // where its next row starts, relative to the chunk
+    uint64_t read_skip = 0, read_size = 0;  // the part of read_buffer that is the chunk, or the row
+    uint64_t holding = kNone;               // the chunk it converts
+    uint64_t at = 0;                        // where its next row starts, relative to the chunk
     uint64_t rows_done = 0;
     bool tail_done = false;
     bool waiting_tail = false;  // counted in tail_waiters_
-    std::string tail_bytes;     // a row that continues past its chunk, read again
-    // The fields of a batch: rows * wanted_.size(), and for each row where it starts and how many fields it has.
-    std::vector<FieldRef> fields;
-    std::vector<uint64_t> row_begin;
-    std::vector<uint32_t> row_fields;
+    Buffer tail;                // a row that goes on past its chunk, read again
+    // The fields of the last batch: rows * wanted_.size(), and for each row where it starts and how many fields it
+    // has. They stay until the next Next, for the outputs of a filtered batch.
+    PmrVector<FieldRef> fields;
+    PmrVector<uint64_t> row_begin;
+    PmrVector<uint32_t> row_fields;
+    PmrVector<uint8_t> selected;
+    std::span<const char> batch_bytes;
+    uint64_t batch_rows = 0, batch_first_row = 0;
+    uint64_t batch_line_base = kNone;  // the line at batch_bytes[0], or kNone for the chunk's own bytes
+    bool pending_outputs = false;      // a filtered batch, whose outputs Hydrate converts
     std::string scratch;
     std::vector<Column> columns;  // by slot of wanted_
     std::vector<Column> filters, outputs;
@@ -212,8 +243,8 @@ class State final : public ScanState {
     return chunks_[take].start.row >= end_row_;
   }
 
-  bool CanClaim() const {
-    const uint64_t claimed = claimed_.load(std::memory_order_acquire);
+  // Whether chunk `claimed` may be claimed now.
+  bool CanClaim(uint64_t claimed) const {
     if (claimed >= plan_->chunks || resolver_failed_.load(std::memory_order_acquire)) return false;
     const uint64_t resolved = resolved_.load(std::memory_order_acquire);
     const uint64_t released = released_.load(std::memory_order_acquire);
@@ -236,6 +267,15 @@ class State final : public ScanState {
     return claimed - released < bound;
   }
 
+  // Claims the next chunk if the limits allow it: the exchange claims the chunk that was checked.
+  uint64_t TryClaim() {
+    uint64_t claimed = claimed_.load(std::memory_order_acquire);
+    for (;;) {
+      if (!CanClaim(claimed)) return kNone;
+      if (claimed_.compare_exchange_weak(claimed, claimed + 1, std::memory_order_acq_rel)) return claimed;
+    }
+  }
+
   void StartRead(QueryState& query, size_t index, uint64_t k) {
     auto& c = contexts_[index];
     c.claimed = k;
@@ -243,65 +283,59 @@ class State final : public ScanState {
     query.StartIO(index, [this, &c, k] { Read(c, k); });
   }
 
-  // Finds where chunk k starts and ends, and reads its bytes. A boundary is right after \n, or after a \r that no \n
-  // follows. The end is the first boundary at or after the next chunk's nominal start; the start, the first at or
-  // after its own, unless that is past the end.
+  // Finds where chunk k starts and ends, and reads its bytes, on an I/O thread. A boundary is right after \n, or after
+  // a \r that no \n follows. Chunk k ends where chunk k + 1 starts: at the first boundary at or after its nominal start.
+  // A boundary is never needed further than max_line_size past that: no line is longer, so a stretch without one
+  // fails in that line, and the chunk is cut a little after where it does.
   void Read(Context& c, uint64_t k) {
     const auto& plan = *plan_;
+    const uint64_t most = plan.sniffed.dialect.max_line_size;
     const uint64_t nominal_begin = plan.Nominal(k), nominal_end = plan.Nominal(k + 1);
     const uint64_t from = k == 0 ? nominal_begin : nominal_begin - 1;
+    // Where the search for chunk k + 1's start gives up.
+    const uint64_t give_up = nominal_end + std::min(most, plan.size) + 2;
     uint64_t want = std::min(plan.size, nominal_end + kReadStep) - from;
-    std::string scratch;
     for (;;) {
-      scratch.resize(want);
-      plan.input->Read(from, {scratch.data(), want});
+      auto buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(want, 1));
+      char* bytes = reinterpret_cast<char*>(buffer.data());
+      plan.input->Read(from, {bytes, want});
       const uint64_t have_end = from + want;
-      auto at = [&](uint64_t offset) { return scratch[offset - from]; };
       auto boundary = [&](uint64_t p) {
         if (p >= plan.size) return true;
         if (p <= plan.sniffed.rows_start) return p == plan.sniffed.rows_start;
-        const char before = at(p - 1);
-        return before == '\n' || (before == '\r' && at(p) != '\n');
+        const char before = bytes[p - 1 - from];
+        return before == '\n' || (before == '\r' && bytes[p - from] != '\n');
       };
-      // Needs the byte at p to decide p, unless p is the end.
-      auto find = [&](uint64_t p, uint64_t& out) {
-        for (; p < have_end || p == plan.size; ++p) {
-          if (p >= plan.size) return out = plan.size, true;
-          if (p + 1 > have_end) return false;
-          if (boundary(p)) return out = p, true;
+      // The start of the chunk whose nominal start is n: nothing if the bytes read do not decide it yet.
+      auto start_of = [&](uint64_t n) -> std::optional<uint64_t> {
+        if (n >= plan.size) return plan.size;
+        const uint64_t cut = std::min(plan.size, n + std::min(most, plan.size) + 2);
+        for (uint64_t p = n; p < cut; ++p) {
+          if (p + 1 > have_end) return std::nullopt;  // needs the byte at p
+          if (boundary(p)) return p;
         }
-        return false;
+        return cut;
       };
-      uint64_t end = 0;
-      const bool found = k + 1 >= plan.chunks ? (end = plan.size, true) : find(nominal_end, end);
-      if (!found) {
-        if (have_end >= plan.size) {
-          end = plan.size;
-        } else {
-          want = std::min(plan.size - from, want + std::max(want, kReadStep));
-          continue;
-        }
+      const auto end = k + 1 >= plan.chunks ? std::optional<uint64_t>(plan.size) : start_of(nominal_end);
+      if (!end) {
+        want = std::min(std::min(plan.size, give_up + 1) - from, want + std::max(want, kReadStep));
+        continue;
       }
-      uint64_t begin = 0;
-      if (k == 0) {
-        begin = nominal_begin;
-      } else if (!find(nominal_begin, begin) || begin > end) {
-        begin = end;
+      uint64_t begin = nominal_begin;
+      if (k > 0) {
+        const auto found = start_of(nominal_begin);
+        begin = found && *found <= *end ? *found : *end;
       }
-      auto buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(end - begin, 1));
-      if (end > begin) std::memcpy(buffer.data(), scratch.data() + (begin - from), end - begin);
       auto& chunk = chunks_[k];
       chunk.begin = begin;
-      chunk.end = end;
+      chunk.end = *end;
       c.read_buffer = std::move(buffer);
-      c.read_from = begin;
+      c.read_skip = begin - from;
+      c.read_size = *end - begin;
+      // Every chunk used comes from the version of the file that was planned.
+      plan.input->CheckUnchanged();
       return;
     }
-  }
-
-  void FinishRead(Context& c) {
-    auto& chunk = chunks_[c.claimed];
-    chunk.bytes = std::move(c.read_buffer).Freeze();
   }
 
   // --- Pass 1 and resolution ------------------------------------------------------------------------------------
@@ -313,8 +347,11 @@ class State final : public ScanState {
     std::span<const char> bytes(chunk.data(), length);
     CountOnly none;
     for (int s = 0; s < 2; ++s) {
-      chunk.runs[s] = Run(bytes, 0, length, s ? Start::kQuoted : Start::kRow, plan_->sniffed.dialect, none, false, last);
-      Shift(chunk.runs[s], chunk.begin);
+      auto& run = chunk.runs[s];
+      run = Run(bytes, 0, length, s ? Start::kQuoted : Start::kRow, plan_->sniffed.dialect, none, false, last);
+      if (run.end == Start::kQuoted) chunk.tail_lines[s] = CountLines(chunk.data(), std::min(run.tail_start, length));
+      if (run.open_quote_here) chunk.quote_lines[s] = CountLines(chunk.data(), std::min(run.open_quote, length));
+      Shift(run, chunk.begin);
     }
     chunk.lines = CountLines(chunk.data(), length);
     chunk.tokenized.store(true, std::memory_order_seq_cst);
@@ -330,43 +367,50 @@ class State final : public ScanState {
       while (r < plan_->chunks && !resolver_.failed() && chunks_[r].tokenized.load(std::memory_order_seq_cst)) {
         auto& chunk = chunks_[r];
         chunk.first_line = line_base_;
+        const Start before = resolver_.state();
         chunk.start = resolver_.Add(chunk.begin, chunk.end, chunk.runs[0], chunk.runs[1], chunk.end == plan_->size);
         if (resolver_.failed()) {
-          // The rows before the fault are delivered; the error follows them.
+          // The rows before the fault are delivered; the error follows them. The front moves before the count of
+          // rows, so that Throwable never pairs the new count with the old front.
           RecordFault(r);
-          rows_resolved_.store(resolver_.fault().row, std::memory_order_release);
           resolved_.store(r + 1, std::memory_order_release);
+          rows_resolved_.store(resolver_.fault().row, std::memory_order_release);
           resolver_failed_.store(true, std::memory_order_release);
           advanced = true;
           break;
         }
+        // Where the open row and its open quote are, as the resolver tracks them, in lines.
+        const int s = before == Start::kQuoted;
+        const RunResult& run = chunk.runs[s];
+        if (run.end == Start::kQuoted && (before == Start::kRow || run.row_ended))
+          open_row_line_ = chunk.first_line + chunk.tail_lines[s];
+        if (run.end == Start::kQuoted && run.open_quote_here) open_quote_line_ = chunk.first_line + chunk.quote_lines[s];
         line_base_ += chunk.lines;
         ++r;
-        rows_resolved_.store(resolver_.rows(), std::memory_order_release);
         resolved_.store(r, std::memory_order_release);
+        rows_resolved_.store(resolver_.rows(), std::memory_order_release);
         advanced = true;
       }
+      const bool failed = resolver_.failed();  // read while this context still holds the flag
       resolving_.store(false, std::memory_order_seq_cst);
       if (advanced) query.Wake();
       const uint64_t next = resolved_.load(std::memory_order_seq_cst);
-      if (resolver_.failed() || next >= plan_->chunks || !chunks_[next].tokenized.load(std::memory_order_seq_cst)) return;
+      if (failed || next >= plan_->chunks || !chunks_[next].tokenized.load(std::memory_order_seq_cst)) return;
     }
-  }
-
-  // The number of the line that an absolute offset is on. Only for chunks that are still held.
-  uint64_t LineOf(uint64_t offset, uint64_t upto) const {
-    for (uint64_t k = upto + 1; k-- > 0;) {
-      const auto& chunk = chunks_[k];
-      if (offset >= chunk.begin && (offset < chunk.end || k == upto))
-        return chunk.first_line + CountLines(chunk.data(), std::min(offset, chunk.end) - chunk.begin);
-    }
-    return plan_->sniffed.first_line;
   }
 
   void RecordFault(uint64_t r) {
     const Fault& fault = resolver_.fault();
+    if (fault.row >= end_row_) return;
     const auto& sniffed = plan_->sniffed;
-    const uint64_t line = LineOf(fault.offset, r);
+    // A fault in chunk r, whose bytes are there since no context can take it yet, or one at the open row or its open
+    // quote, which earlier chunks hold and may have given back.
+    const auto& chunk = chunks_[r];
+    uint64_t line = 0;
+    if (fault.offset >= chunk.begin && fault.offset <= chunk.end)
+      line = chunk.first_line + CountLines(chunk.data(), fault.offset - chunk.begin);
+    else
+      line = fault.problem == Problem::kUnterminated ? open_quote_line_ : open_row_line_;
     std::string what;
     switch (fault.problem) {
       case Problem::kTooManyFields:
@@ -409,7 +453,8 @@ class State final : public ScanState {
     const uint64_t converted = converted_.load(std::memory_order_acquire);
     const uint64_t resolved = resolved_.load(std::memory_order_acquire);
     // The rows before the first one that starts in the frontier chunk, or before every resolved row, are converted.
-    const uint64_t rows = converted < resolved ? chunks_[converted].start.row : rows_resolved_.load(std::memory_order_acquire);
+    const uint64_t rows =
+        converted < resolved ? chunks_[converted].start.row : rows_resolved_.load(std::memory_order_acquire);
     return row <= rows;
   }
 
@@ -438,9 +483,10 @@ class State final : public ScanState {
       if (take_.compare_exchange_weak(take, take + 1, std::memory_order_acq_rel)) {
         c.holding = take;
         const auto& chunk = chunks_[take];
-        c.at = chunk.start.has_row ? chunk.start.offset - chunk.begin : chunk.end - chunk.begin;
+        c.at = chunk.start.has_row && !counts_only_ ? chunk.start.offset - chunk.begin : chunk.end - chunk.begin;
         c.rows_done = 0;
         c.tail_done = false;
+        c.tail = Buffer();
         return true;
       }
     }
@@ -449,14 +495,18 @@ class State final : public ScanState {
   // The row still open at the end of the chunk, if any: its number. It is converted only once resolution has counted
   // it as ended, which proves it has no fault.
   std::optional<uint64_t> TailRow(const Chunk& chunk) const {
-    const RunResult& run = chunk.runs[chunk.start.start == Start::kQuoted];
+    const RunResult& run = chunk.chosen();
     if (run.end != Start::kQuoted || !(chunk.start.start == Start::kRow || run.row_ended)) return std::nullopt;
     return chunk.start.row + run.rows;
   }
 
+  // Of a count: the rows that start in the chunk and end in it, which pass 1 counted.
+  uint64_t CountedRows(const Chunk& chunk) const { return chunk.start.has_row ? chunk.chosen().rows : 0; }
+
   bool TailBlocked(const Context& c) const {
     const auto& chunk = chunks_[c.holding];
     if (c.at < chunk.end - chunk.begin || c.tail_done) return false;
+    if (counts_only_ && c.rows_done < CountedRows(chunk)) return false;
     const auto tail = TailRow(chunk);
     if (!tail) return false;
     return rows_resolved_.load(std::memory_order_acquire) <= *tail && error_row_.load(std::memory_order_acquire) > *tail;
@@ -465,6 +515,7 @@ class State final : public ScanState {
   void Release(QueryState& query, Context& c) {
     auto& chunk = chunks_[c.holding];
     chunk.bytes = Buffer();
+    c.tail = Buffer();
     chunk.done.store(true, std::memory_order_seq_cst);
     c.holding = kNone;
     released_.fetch_add(1, std::memory_order_acq_rel);
@@ -483,18 +534,34 @@ class State final : public ScanState {
     query.Wake();
   }
 
-  // Converts the next batch of the chunk it holds. Nothing when the chunk is finished (and released) or waits for its
-  // last row to be verified.
-  std::optional<ScanResult> Convert(QueryState& query, Context& c, uint64_t max_rows) {
+  void StopWaitingTail(Context& c) {
+    if (c.waiting_tail) {
+      c.waiting_tail = false;
+      tail_waiters_.fetch_sub(1, std::memory_order_acq_rel);
+    }
+  }
+
+  // Converts the next batch of the chunk it holds. Nothing when the chunk is finished (and given back), when it waits
+  // for its last row to be verified, or when it reads that row.
+  std::optional<ScanResult> Convert(QueryState& query, size_t index, uint64_t max_rows) {
+    auto& c = contexts_[index];
     auto& chunk = chunks_[c.holding];
     const uint64_t length = chunk.end - chunk.begin;
     const uint64_t first_row = chunk.start.row + c.rows_done;
-    uint64_t limit = std::min({max_rows, kBatchRows});
-    limit = std::min(limit, std::min(end_row_, error_row_.load(std::memory_order_acquire)) -
-                                std::min(first_row, std::min(end_row_, error_row_.load(std::memory_order_acquire))));
+    const uint64_t stop = std::min(end_row_, error_row_.load(std::memory_order_acquire));
+    const uint64_t limit = std::min({max_rows, batch_rows_, stop - std::min(first_row, stop)});
     if (limit == 0) {
+      StopWaitingTail(c);
       Release(query, c);
       return std::nullopt;
+    }
+    if (counts_only_ && c.rows_done < CountedRows(chunk)) {
+      // A count: rows without columns.
+      const uint64_t rows = std::min(limit, CountedRows(chunk) - c.rows_done);
+      c.rows_done += rows;
+      c.filters.clear();
+      c.outputs.clear();
+      return ScanResult{ScanStatus::Ready, {}, rows, first_row};
     }
     if (c.at >= length) {
       // The rows that start here are done, but for one that continues into later chunks.
@@ -515,73 +582,102 @@ class State final : public ScanState {
         }
         return std::nullopt;
       }
+      StopWaitingTail(c);
+      if (counts_only_) {
+        c.tail_done = true;
+        c.rows_done += 1;
+        c.filters.clear();
+        c.outputs.clear();
+        return ScanResult{ScanStatus::Ready, {}, 1, *tail};
+      }
+      if (!c.tail.size()) {
+        // Read the row again through the I/O pool; it is converted when the read is done.
+        c.reading = true;
+        const uint64_t row_start = chunk.chosen().tail_start;
+        query.StartIO(index, [this, &c, row_start] { ReadTail(c, row_start); });
+        return std::nullopt;
+      }
       return ConvertTail(query, c, *tail);
     }
     const bool last = chunk.end == plan_->size;
     std::span<const char> bytes(chunk.data(), length);
-    // Lines before the batch, which only an error needs.
-    return ConvertRows(query, c, bytes, c.at, length, last, limit, first_row, kNone);
+    return ConvertRows(query, c, bytes, c.at, length, last, limit, first_row, kNone, max_rows);
   }
 
-  void StopWaitingTail(Context& c) {
-    if (c.waiting_tail) {
-      c.waiting_tail = false;
-      tail_waiters_.fetch_sub(1, std::memory_order_acq_rel);
+  // On an I/O thread: the bytes of the row that starts at row_start, to its end and a little more.
+  void ReadTail(Context& c, uint64_t row_start) {
+    const auto& plan = *plan_;
+    const uint64_t most = plan.sniffed.dialect.max_line_size;
+    const auto& chunk = chunks_[c.holding];
+    uint64_t want = std::min(plan.size - row_start, chunk.end - row_start + kReadStep);
+    for (;;) {
+      auto buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(want, 1));
+      std::span<char> bytes(reinterpret_cast<char*>(buffer.data()), want);
+      plan.input->Read(row_start, bytes);
+      const bool eof = row_start + want >= plan.size;
+      CountOnly none;
+      const auto run = Run(std::span<const char>(bytes), 0, 1, Start::kRow, plan.sniffed.dialect, none, true, eof, 1);
+      if (run.row_ended || eof || want > most + 2) {
+        c.read_buffer = std::move(buffer);
+        c.read_size = want;
+        plan.input->CheckUnchanged();
+        return;
+      }
+      want = std::min(plan.size - row_start, want * 2);
     }
   }
 
   std::optional<ScanResult> ConvertTail(QueryState& query, Context& c, uint64_t row) {
     auto& chunk = chunks_[c.holding];
-    StopWaitingTail(c);
-    // The row starts in this chunk and ends in a later one, whose bytes this context reads again from the input.
-    const RunResult& run = chunk.runs[chunk.start.start == Start::kQuoted];
-    const uint64_t row_start = run.tail_start;
-    const uint64_t most = plan_->sniffed.dialect.max_line_size;
-    uint64_t want = std::min(plan_->size - row_start, chunk.end - row_start + kReadStep);
-    for (;;) {
-      c.tail_bytes.resize(want);
-      plan_->input->Read(row_start, {c.tail_bytes.data(), want});
-      const bool eof = row_start + want >= plan_->size;
-      CountOnly none;
-      const auto r = Run(std::span<const char>(c.tail_bytes.data(), want), 0, 1, Start::kRow, plan_->sniffed.dialect,
-                         none, true, eof, 1);
-      if (r.row_ended || eof || want > most + 2) break;
-      want = std::min(plan_->size - row_start, want * 2);
-    }
+    const uint64_t row_start = chunk.chosen().tail_start;
     c.tail_done = true;
-    const bool eof = row_start + c.tail_bytes.size() >= plan_->size;
-    std::span<const char> bytes(c.tail_bytes.data(), c.tail_bytes.size());
+    const bool eof = row_start + c.tail.size() >= plan_->size;
+    std::span<const char> bytes(reinterpret_cast<const char*>(c.tail.data()), c.tail.size());
     // Lines before the row: those of the chunk up to it.
-    const uint64_t line_base = chunk.first_line + CountLines(chunk.data(), row_start - chunk.begin);
-    return ConvertRows(query, c, bytes, 0, 1, eof, 1, row, line_base);
+    const uint64_t line_base = chunk.first_line + chunk.tail_lines[chunk.start.start == Start::kQuoted];
+    return ConvertRows(query, c, bytes, 0, 1, eof, 1, row, line_base, 1);
   }
 
   // Tokenizes up to `limit` rows of bytes[at, end) and converts them. `line_base` is the number of the line at
   // bytes[0], or kNone for the chunk's own bytes.
   std::optional<ScanResult> ConvertRows(QueryState& query, Context& c, std::span<const char> bytes, uint64_t at,
-                                        uint64_t end, bool eof, uint64_t limit, uint64_t first_row, uint64_t line_base);
+                                        uint64_t end, bool eof, uint64_t limit, uint64_t first_row, uint64_t line_base,
+                                        uint64_t max_rows);
 
-  // Fills a column of the batch; returns the first row whose value does not fit, or rows.
-  uint64_t Fill(Context& c, std::span<const char> bytes, size_t slot, uint64_t rows, std::string& error,
-                const std::function<uint64_t(uint64_t)>& line_at);
+  uint64_t LineAt(const Context& c, uint64_t offset) const {
+    if (c.batch_line_base != kNone) return c.batch_line_base + CountLines(c.batch_bytes.data(), offset);
+    const auto& chunk = chunks_[c.holding];
+    return chunk.first_line + CountLines(chunk.data(), offset);
+  }
 
-  std::span<const Column> Outputs(size_t index) const { return contexts_[index].outputs; }
+  // Fills slot `slot` of the batch, for the rows that `selected` marks, or all. Returns the first row whose value does
+  // not fit, or the number of rows, with the error in `error`.
+  uint64_t Fill(Context& c, size_t slot, std::span<const uint8_t> selected, std::string& error);
+
+  // The outputs of a filtered batch, which only the rows that pass need: those of `selection`, or all.
+  void ConvertOutputs(Context& c, uint32_t rows, std::span<const uint32_t> selection, bool all);
 
   const std::shared_ptr<const Planned> plan_;
   const std::shared_ptr<QueryBudget> budget_;
+  const std::shared_ptr<BudgetResource> resource_;
   const bool filtering_;
   const std::vector<size_t> filters_, outputs_;
   const uint64_t end_row_;
-  std::vector<size_t> wanted_;   // schema columns to convert
+  std::vector<size_t> wanted_;   // schema columns to convert: the filters' first
   std::vector<size_t> slot_of_;  // schema column -> index in wanted_, or kNone
+  size_t filter_slots_ = 0;      // of a filtered scan, the slots that Next converts
+  bool counts_only_ = false;
+  uint64_t batch_rows_ = kBatchRows;
   std::unique_ptr<Chunk[]> chunks_;
   std::vector<Context> contexts_;
 
   std::atomic<uint64_t> claimed_{0}, resolved_{0}, take_{0}, released_{0}, converted_{0};
   std::atomic<uint64_t> rows_resolved_{0};
   std::atomic<bool> resolving_{false}, resolver_failed_{false};
-  Resolver resolver_;     // only the context that holds resolving_
-  uint64_t line_base_ = 0;  // likewise: the line where the next chunk to resolve starts
+  // Only the context that holds resolving_ uses these.
+  Resolver resolver_;
+  uint64_t line_base_ = 0;  // the line where the next chunk to resolve starts
+  uint64_t open_row_line_ = 0, open_quote_line_ = 0;
 
   std::atomic<uint64_t> error_row_{kNone};
   std::mutex error_mutex_;  // only on the path of an error
@@ -597,9 +693,9 @@ struct Collect {
   static constexpr bool kEmits = true;
   const std::vector<size_t>& slot_of;
   size_t wanted;
-  std::vector<FieldRef>& fields;
-  std::vector<uint64_t>& row_begin;
-  std::vector<uint32_t>& row_fields;
+  PmrVector<FieldRef>& fields;
+  PmrVector<uint64_t>& row_begin;
+  PmrVector<uint32_t>& row_fields;
   uint64_t column = 0;
   bool open = false;
   void Field(uint64_t begin, uint64_t end, uint8_t flags) {
@@ -625,7 +721,7 @@ struct Collect {
 
 std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std::span<const char> bytes, uint64_t at,
                                              uint64_t end, bool eof, uint64_t limit, uint64_t first_row,
-                                             uint64_t line_base) {
+                                             uint64_t line_base, uint64_t max_rows) {
   const auto& plan = *plan_;
   const size_t wanted = wanted_.size();
   c.fields.clear();
@@ -634,34 +730,43 @@ std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std:
   Collect collect{slot_of_, wanted, c.fields, c.row_begin, c.row_fields};
   const bool tail = line_base != kNone;
   const auto run = Run(bytes, at, end, Start::kRow, plan.sniffed.dialect, collect, tail, eof, limit);
+  if (tail && c.row_fields.size() != 1) {
+    // Resolution proved that the row ends; read again, it does not.
+    throw FileError(std::errc::io_error, "CSV file changed since planning", plan.input->path());
+  }
   uint64_t rows = c.row_fields.size();
   c.fields.resize(rows * wanted);
   c.row_begin.resize(rows);
-  if (!tail) c.at = run.row_ended ? run.last_row_end : end;
   auto& chunk = chunks_[c.holding];
-  auto line_at = [&](uint64_t offset) {
-    return tail ? line_base + CountLines(bytes.data(), offset) : chunk.first_line + CountLines(chunk.data(), offset);
-  };
+  if (!tail) c.at = run.row_ended ? run.last_row_end : end;
+  c.batch_bytes = bytes;
+  c.batch_line_base = line_base;
   // A short row, when NULLs may not pad it.
   if (!plan.options.null_padding) {
     for (uint64_t r = 0; r < rows; ++r)
       if (c.row_fields[r] < plan.sniffed.dialect.columns) {
-        RecordError(first_row + r, "line " + std::to_string(line_at(c.row_begin[r])) + " has " +
+        RecordError(first_row + r, "line " + std::to_string(LineAt(c, c.row_begin[r])) + " has " +
                                        std::to_string(c.row_fields[r]) + " fields, but the header has " +
                                        std::to_string(plan.sniffed.dialect.columns) + "; null_padding=true reads it");
         rows = r;
         break;
       }
   }
+  c.batch_rows = rows;
+  c.batch_first_row = first_row;
   c.columns.resize(wanted);
+  // A filtered batch converts its filters now and its outputs for the rows that pass, in Hydrate.
+  const size_t now = filtering_ ? filter_slots_ : wanted;
   std::string error;
-  for (size_t slot = 0; slot < wanted && rows; ++slot) {
-    const uint64_t good = Fill(c, bytes, slot, rows, error, line_at);
+  for (size_t slot = 0; slot < now && rows; ++slot) {
+    c.batch_rows = rows;
+    const uint64_t good = Fill(c, slot, {}, error);
     if (good < rows) {
       RecordError(first_row + good, error);
       rows = good;
     }
   }
+  c.batch_rows = rows;
   if (rows < c.row_fields.size()) {
     // An error ends what this chunk delivers.
     c.at = chunk.end - chunk.begin;
@@ -673,33 +778,64 @@ std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std:
       return std::nullopt;
     }
     // Only the start of a row that goes on past the chunk, or lines without rows: the run moved on, so go on too.
-    return Convert(query, c, limit);
+    return Convert(query, static_cast<size_t>(&c - contexts_.data()), max_rows);
   }
   c.rows_done += rows;
   c.filters.clear();
   c.outputs.clear();
-  for (size_t column : filters_) c.filters.push_back(c.columns[slot_of_[column]]);
+  if (filtering_) {
+    for (size_t column : filters_) c.filters.push_back(c.columns[slot_of_[column]]);
+    c.pending_outputs = true;
+    return ScanResult{ScanStatus::Ready, std::span<const Column>(c.filters), rows, first_row};
+  }
   for (size_t column : outputs_) c.outputs.push_back(c.columns[slot_of_[column]]);
-  return ScanResult{ScanStatus::Ready, filtering_ ? std::span<const Column>(c.filters) : std::span<const Column>(c.outputs),
-                    rows, first_row};
+  return ScanResult{ScanStatus::Ready, std::span<const Column>(c.outputs), rows, first_row};
 }
 
-uint64_t State::Fill(Context& c, std::span<const char> bytes, size_t slot, uint64_t rows, std::string& error,
-                     const std::function<uint64_t(uint64_t)>& line_at) {
+void State::ConvertOutputs(Context& c, uint32_t rows, std::span<const uint32_t> selection, bool all) {
+  c.pending_outputs = false;
+  const uint64_t batch = std::min<uint64_t>(rows, c.batch_rows);
+  c.selected.assign(batch, all ? 1 : 0);
+  for (uint32_t r : selection)
+    if (r < batch) c.selected[r] = 1;
+  std::string error;
+  uint64_t first_bad = batch;
+  for (size_t slot = filter_slots_; slot < wanted_.size(); ++slot) {
+    const uint64_t good = Fill(c, slot, c.selected, error);
+    if (good < first_bad) {
+      first_bad = good;
+      RecordError(c.batch_first_row + good, error);
+    }
+  }
+  if (first_bad < batch) {
+    // The error ends what this chunk delivers. It is raised once the rows before it are converted; the rows of this
+    // batch after it go out with NULLs meanwhile, to a query that then fails.
+    auto& chunk = chunks_[c.holding];
+    c.at = chunk.end - chunk.begin;
+    c.tail_done = true;
+  }
+  c.outputs.clear();
+  for (size_t column : outputs_) c.outputs.push_back(c.columns[slot_of_[column]]);
+}
+
+uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected, std::string& error) {
   const auto& plan = *plan_;
   const size_t wanted = wanted_.size();
   const size_t column = wanted_[slot];
   const CsvType type = plan.sniffed.types[column];
   const auto& dialect = plan.sniffed.dialect;
   const auto& options = plan.options;
+  const uint64_t rows = c.batch_rows;
+  const std::span<const char> bytes = c.batch_bytes;
   auto validity = MutableBuffer::Allocate(budget_, (rows + 7) / 8);
   auto* valid = reinterpret_cast<uint8_t*>(validity.data());
   std::memset(valid, 0, (rows + 7) / 8);
   uint64_t nulls = 0;
   auto field_at = [&](uint64_t r) -> const FieldRef& { return c.fields[r * wanted + slot]; };
-  // The raw text of a field, and whether it is NULL in this column.
-  auto text_of = [&](const FieldRef& field, bool& null) -> std::string_view {
-    if (!field.present) {
+  // The raw text of a field, and whether it is NULL in this column. A row that the filter dropped is NULL.
+  auto text_of = [&](uint64_t r, bool& null) -> std::string_view {
+    const FieldRef& field = field_at(r);
+    if (!field.present || (!selected.empty() && !selected[r])) {
       null = true;
       return {};
     }
@@ -709,26 +845,36 @@ uint64_t State::Fill(Context& c, std::span<const char> bytes, size_t slot, uint6
   };
   auto fail = [&](uint64_t r, std::string_view raw) {
     const auto& name = plan.schema.fields[column].name;
-    error = "line " + std::to_string(line_at(field_at(r).begin)) + ", column " + name + ": '" + std::string(raw) +
+    error = "line " + std::to_string(LineAt(c, field_at(r).begin)) + ", column " + name + ": '" + std::string(raw) +
             "' is not a " + TypeName(type) + "; types={'" + name + "': 'VARCHAR'} reads the column as text";
   };
+  // Without a filter, the first misfit ends the batch; with one, its row becomes NULL and the rest go on.
+  const bool stop_at_misfit = selected.empty();
   uint64_t good = rows;
+  auto misfit = [&](uint64_t r, std::string_view raw) {
+    if (good == rows) {
+      fail(r, raw);
+      good = r;
+    }
+  };
   Buffer values, offsets;
   auto fixed = [&]<typename T>(auto parse) {
     auto buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(rows, 1) * sizeof(T));
     auto* out = reinterpret_cast<T*>(buffer.data());
     for (uint64_t r = 0; r < rows; ++r) {
       bool null;
-      const auto raw = text_of(field_at(r), null);
+      const auto raw = text_of(r, null);
+      out[r] = T{};
       if (null) {
-        out[r] = T{};
         ++nulls;
         continue;
       }
       if (!parse(TrimSpaces(raw), out[r])) {
-        fail(r, raw);
-        good = r;
-        break;
+        misfit(r, raw);
+        out[r] = T{};
+        ++nulls;
+        if (stop_at_misfit) break;
+        continue;
       }
       valid[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
     }
@@ -741,15 +887,16 @@ uint64_t State::Fill(Context& c, std::span<const char> bytes, size_t slot, uint6
       std::memset(bits, 0, (rows + 7) / 8);
       for (uint64_t r = 0; r < rows; ++r) {
         bool null, flag = false;
-        const auto raw = text_of(field_at(r), null);
+        const auto raw = text_of(r, null);
         if (null) {
           ++nulls;
           continue;
         }
         if (!ParseBoolean(TrimSpaces(raw), flag)) {
-          fail(r, raw);
-          good = r;
-          break;
+          misfit(r, raw);
+          ++nulls;
+          if (stop_at_misfit) break;
+          continue;
         }
         valid[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
         if (flag) bits[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
@@ -796,37 +943,52 @@ uint64_t State::Fill(Context& c, std::span<const char> bytes, size_t slot, uint6
       });
       break;
     case CsvType::kVarchar: {
+      // Decoding never makes a field longer, and Latin-1 at most doubles it: that bounds the text of the batch, which
+      // goes straight into its buffer.
+      uint64_t bound = 0;
+      for (uint64_t r = 0; r < rows; ++r) bound += field_at(r).end - field_at(r).begin;
+      if (options.latin1) bound *= 2;
+      if (bound > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
+        throw EngineError(ErrorCode::ResourceLimit, plan.Where() + ": a batch has more than 2 GiB of text");
       auto offset_buffer = MutableBuffer::Allocate(budget_, (rows + 1) * sizeof(int32_t));
       auto* offs = reinterpret_cast<int32_t*>(offset_buffer.data());
-      std::string text;
+      auto text_buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(bound, 1));
+      auto* text = reinterpret_cast<char*>(text_buffer.data());
+      uint64_t size = 0;
       offs[0] = 0;
+      bool stopped = false;
       for (uint64_t r = 0; r < rows; ++r) {
-        bool null;
-        const auto raw = text_of(field_at(r), null);
+        bool null = true;
+        const auto raw = stopped ? std::string_view() : text_of(r, null);
         if (null) {
           ++nulls;
-        } else {
-          if (options.latin1) {
-            AppendLatin1AsUtf8(raw, text);
-          } else if (!IsValidUtf8(raw)) {
-            error = "line " + std::to_string(line_at(field_at(r).begin)) + ": invalid UTF-8 in column " +
-                    plan.schema.fields[column].name + "; encoding='latin-1' reads Latin-1 text";
-            good = r;
-            offs[r + 1] = static_cast<int32_t>(text.size());
-            break;
-          } else {
-            text.append(raw);
+        } else if (options.latin1) {
+          for (const char byte : raw) {
+            const auto ch = static_cast<unsigned char>(byte);
+            if (ch < 0x80) {
+              text[size++] = byte;
+            } else {
+              text[size++] = static_cast<char>(0xC0 | (ch >> 6));
+              text[size++] = static_cast<char>(0x80 | (ch & 0x3F));
+            }
           }
           valid[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
+        } else if (!IsValidUtf8(raw)) {
+          if (good == rows) {
+            error = "line " + std::to_string(LineAt(c, field_at(r).begin)) + ": invalid UTF-8 in column " +
+                    plan.schema.fields[column].name + "; encoding='latin-1' reads Latin-1 text";
+            good = r;
+          }
+          ++nulls;
+          stopped = stop_at_misfit;
+        } else {
+          std::memcpy(text + size, raw.data(), raw.size());
+          size += raw.size();
+          valid[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
         }
-        if (text.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
-          throw EngineError(ErrorCode::ResourceLimit, plan.Where() + ": a batch has more than 2 GiB of text");
-        offs[r + 1] = static_cast<int32_t>(text.size());
+        offs[r + 1] = static_cast<int32_t>(size);
       }
-      for (uint64_t r = good; r < rows; ++r) offs[r + 1] = static_cast<int32_t>(text.size());
-      auto bytes_buffer = MutableBuffer::Allocate(budget_, std::max<size_t>(text.size(), 1));
-      std::memcpy(bytes_buffer.data(), text.data(), text.size());
-      values = std::move(bytes_buffer).Freeze();
+      values = std::move(text_buffer).Freeze();
       offsets = std::move(offset_buffer).Freeze();
       break;
     }

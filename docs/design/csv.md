@@ -97,6 +97,10 @@ No other state can follow a line-terminator byte, so two runs per chunk cover
 every case exactly. This is ParPaRaw's method, with boundaries chosen so that
 two states are all there are. A chunk is extended past its nominal end to the
 next line-terminator byte. A chunk that has none merges with the next one.
+The search for that byte stops `max_line_size` bytes past the nominal end. No
+row and no comment line may be longer, so a stretch without a terminator fails
+in the line that holds it, before the cut, and nothing past the cut is used.
+That bounds what each context reads, however long the stretch is.
 
 Reading happens in two passes over each chunk:
 
@@ -119,10 +123,14 @@ Reading happens in two passes over each chunk:
    atomics only, and wakes the query.
 3. **Pass 2, from the known state.** A context converts a resolved chunk's rows
    into columns. A row that starts in a chunk belongs to that chunk. If it
-   continues into later chunks, the converter holds a lease on every chunk the
-   row touches, up to `max_line_size`, until the row is done. When a query
-   needs no column, as `count(*)`, there is no pass 2: pass 1 of the chosen
-   run already has the rows and the first structural error.
+   continues into later chunks, the converter waits until resolution has
+   counted the row as ended, which proves it whole and without a fault, and
+   then reads its bytes again from the input with `StartIO`, up to
+   `max_line_size`. If the bytes read again do not end one row, the file
+   changed. When a query needs no column, as `count(*)`, there is no pass 2:
+   pass 1 of the chosen run already has the rows and the first structural
+   error. With `null_padding=false` a count still runs pass 2, to find short
+   rows.
 
 **Resolution without locks.** One context at a time resolves, and none waits
 for that. When a context finishes pass 1 of a chunk, it stores that with
@@ -169,10 +177,11 @@ first rows still gets one chunk read, not one per context.
 
 **Which chunk a context converts.** A context takes the chunk for pass 2
 atomically: the oldest resolved chunk that no context has taken. `NextOrdinal`
-reports the next row of the chunk it holds, or, when it holds none, the first
-row of the chunk it would take next, as the contract in `src/scan.h` asks. So
-the context that would convert the front chunk always reports the front row,
-and the pipeline never rests all of them past it.
+reports the next row of the chunk it holds, `no_more_rows` when every chunk is
+taken and no error is pending, and nothing otherwise. A context that holds no
+chunk may take any one, or none, so naming the next chunk's first row would be
+a guess. The pipeline rests a context whose next row lies past its window, and
+a guess that another context then made wrong rested one for good.
 
 **Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
 of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
@@ -411,7 +420,10 @@ The CSV scan is a `ScanPlan`. A batch's ordinal is its first row's number, so
 a query that keeps file order, such as `LIMIT 10` without `ORDER BY`, gets the
 first rows of the file. A context converts only the columns that the query
 uses. A filtered scan converts the filter's columns first and the others only
-for rows that pass. With `end_row`, the scan claims no chunk that starts at or
+for rows that pass: `Hydrate` parses the selected rows and leaves the others
+NULL. A value that does not fit in a selected row is an error in file order
+as any other; the rows after it in the same batch go out meanwhile, to a query
+that then fails. With `end_row`, the scan claims no chunk that starts at or
 after it and converts no row from there, and `NextOrdinal` reports the next
 row so the pipeline rests a context that is past it.
 

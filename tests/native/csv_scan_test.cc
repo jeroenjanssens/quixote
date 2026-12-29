@@ -5,9 +5,11 @@
 #include "pipeline.h"
 #include "query.h"
 #include "runtime_factory.h"
+#include "file_error.h"
 #include "scan.h"
 #include <quixote/error.h>
 #include <quixote/query.h>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -61,6 +63,52 @@ std::vector<std::string> Text(const Table& table) {
 }
 
 // Reads the text through a query, every column cast to text so that rows compare as strings.
+// Text that counts what is read of it after planning, and can start to look changed after some reads.
+class CountingInput final : public CsvInput {
+ public:
+  CountingInput(std::string text, uint64_t change_after = UINT64_MAX)
+      : inner_(CsvInput::FromText(std::move(text), "test.csv")), change_after_(change_after) {}
+  uint64_t size() const override { return inner_->size(); }
+  const std::string& path() const override { return inner_->path(); }
+  void Read(uint64_t offset, std::span<char> out) const override {
+    inner_->Read(offset, out);
+    reads.fetch_add(1);
+    bytes.fetch_add(out.size());
+  }
+  void CheckUnchanged() const override {
+    if (reads.load() > change_after_) throw FileError(std::errc::io_error, "CSV file changed since planning", "test.csv");
+  }
+  mutable std::atomic<uint64_t> reads{0}, bytes{0};
+
+ private:
+  std::shared_ptr<CsvInput> inner_;
+  uint64_t change_after_;
+};
+
+// A query over `input`: every column as text, after an optional filter.
+Answer RunQuery(std::shared_ptr<CsvInput> input, const CsvOptions& options, uint64_t chunk, size_t threads,
+                std::optional<uint64_t> limit = {}, std::optional<Expr> filter = {}, CountingInput* counting = nullptr) {
+  Answer answer;
+  try {
+    auto scan = MakeCsvScan(std::move(input), options, {.chunk_bytes = chunk});
+    if (counting) counting->reads = 0, counting->bytes = 0;
+    answer.schema = scan->schema();
+    Session session(MakeTestRuntime({threads, 1, uint64_t{1} << 30}), uint64_t{512} << 20);
+    auto query = QueryAccess::Make(session, std::make_shared<Input>(scan));
+    if (filter) query = query.Filter(*filter);
+    std::vector<Expr> cast;
+    for (const auto& field : scan->schema().fields) cast.push_back(Col(field.name).Cast(Type::Utf8).Alias(field.name));
+    query = query.Select(cast);
+    if (limit) query = query.Limit(*limit);
+    answer.rows = Text(query.Collect());
+  } catch (const EngineError& error) {
+    answer.error = error.what();
+  }
+  return answer;
+}
+
+bool Contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
 Answer Read(const std::string& text, const CsvOptions& options, uint64_t chunk, size_t threads,
             std::optional<uint64_t> limit = {}, bool count = false) {
   if (std::getenv("CSV_SCAN_TRACE"))
@@ -214,6 +262,71 @@ int main(int argc, char** argv) {
     narrow.max_line_size = 30;
     const auto too_long = Read("a,b\n1,2\n\"" + std::string(40, 'x') + "\",3\n", narrow, 4, 4);
     CHECK(too_long.error.find("line 3 is longer than 30 bytes") != std::string::npos);
+  }
+
+  // A fault whose line is in a chunk that another context has finished and given back: the quote that never closes
+  // opens on line 2, in the middle of a row that runs over many chunks.
+  EverywhereSame("a,b,c\n1,\"x\ny\nz\",\"p\nq\nr\n", {}, "quote in a given-back chunk");
+  CHECK(Contains(Read("a,b,c\n1,\"x\ny\nz\",\"p\nq\nr\n", {}, 2, 4).error, "the quote that opens on line 4"));
+  // A value that does not fit comes before a row with too many fields, in one chunk and in many.
+  {
+    CsvOptions bigint;
+    bigint.types = {{"a", CsvType::kBigint}};
+    const std::string csv = "a,b\n1,x\nzz,y\n3,z\n4,w,extra\n";
+    EverywhereSame(csv, bigint, "misfit before a long row");
+    for (int i = 0; i < 50; ++i)
+      CHECK(Contains(Read(csv, bigint, 1 << 20, 4).error, "line 3, column a: 'zz' is not a BIGINT"));
+  }
+
+  // A filter skips a value that does not fit in a column it does not need.
+  {
+    CsvOptions bigint;
+    bigint.types = {{"b", CsvType::kBigint}};
+    const std::string csv = "a,b\n1,oops\n7,70\n9,90\n";
+    for (uint64_t chunk : {3, 1 << 20}) {
+      const auto answer =
+          RunQuery(CsvInput::FromText(csv, "test.csv"), bigint, chunk, 4, {}, Col("a").Greater(Lit(int64_t{5})));
+      if (!answer.error.empty()) std::cerr << "filtered: " << answer.error << "\n";
+      CHECK(answer.error.empty());
+      CHECK(answer.rows == (std::vector<std::string>{"7|70", "9|90"}));
+      const auto all =
+          RunQuery(CsvInput::FromText(csv, "test.csv"), bigint, chunk, 4, {}, Col("a").Greater(Lit(int64_t{0})));
+      CHECK(Contains(all.error, "line 2, column b: 'oops' is not a BIGINT"));
+    }
+  }
+
+  // LIMIT 1 over many chunks reads about one chunk, however many contexts start at once.
+  {
+    std::string csv = "a,b\n";
+    for (int i = 0; i < 20000; ++i) csv += std::to_string(i) + ",x\n";
+    for (int round = 0; round < 20; ++round) {
+      auto input = std::make_shared<CountingInput>(csv);
+      const auto answer = RunQuery(input, {}, 4096, 4, 1, {}, input.get());
+      CHECK(answer.rows.size() == 1);
+      if (input->reads > 2) std::cerr << "LIMIT 1 made " << input->reads << " reads\n";
+      CHECK(input->reads <= 2);
+    }
+  }
+
+  // A line without an end is read only as far as max_line_size needs, by every context.
+  {
+    CsvOptions narrow;
+    narrow.max_line_size = 1000;
+    const std::string csv = "a,b\n1,2\n" + std::string(4 << 20, 'x');
+    auto input = std::make_shared<CountingInput>(csv);
+    const auto answer = RunQuery(input, narrow, 4096, 4, {}, {}, input.get());
+    CHECK(Contains(answer.error, "line 3 is longer than 1000 bytes"));
+    if (input->bytes > (4u << 20)) std::cerr << "read " << input->bytes << " bytes of a long line\n";
+    CHECK(input->bytes <= (4u << 20));
+  }
+
+  // A file that changes while the query runs fails it.
+  {
+    std::string csv = "a,b\n";
+    for (int i = 0; i < 5000; ++i) csv += std::to_string(i) + ",x\n";
+    auto input = std::make_shared<CountingInput>(csv, 3);
+    const auto answer = RunQuery(input, {}, 1024, 4, {}, {}, nullptr);
+    CHECK(Contains(answer.error, "CSV file changed since planning"));
   }
 
   // Random messy files, every column text so that the faults decide.

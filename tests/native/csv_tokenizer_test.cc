@@ -224,6 +224,20 @@ int main() {
     CHECK(run.first_row_end == 9);
   }
 
+  // A comment line is as bounded as a row: one longer than max_line_size fails where it starts.
+  {
+    std::string_view text = "a\n#1234567890\nb\n";
+    std::span<const char> bytes(text.data(), text.size());
+    Dialect hash{.comment = '#', .has_comment = true};
+    hash.max_line_size = 5;
+    CountOnly none;
+    const auto run = Run(bytes, 0, text.size(), Start::kRow, hash, none, false, true);
+    CHECK(run.fault.problem == Problem::kLineTooLong);
+    CHECK(run.fault.offset == 2);
+    hash.max_line_size = 11;
+    CHECK(Run(bytes, 0, text.size(), Start::kRow, hash, none, false, true).fault.problem == Problem::kNone);
+  }
+
   // A row limit stops at the start of the next row, past a \r\n, and a run from there goes on.
   {
     std::string_view text = "a\r\n\"x\ny\"\r\nb\r\n# note\nc";

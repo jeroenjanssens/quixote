@@ -189,9 +189,10 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
       }
       break;
     }
-    // A row, or a quote that never closes, fails once it has more than max_line_size bytes, before the run reads on.
+    // A row, a comment, or a quote that never closes, fails once it has more than max_line_size bytes, before the run
+    // reads on.
     // The row that was open at the start is measured by whoever knows where it began.
-    if (i - row_start > dialect.max_line_size && !head && state != kRowStart && state != kCr && state != kComment) {
+    if (i - row_start > dialect.max_line_size && !head && state != kRowStart && state != kCr) {
       fail(Problem::kLineTooLong, row_start);
       result.open_quote = quote_at;
       result.open_quote_here = quote_here && (state == kQuoted || state == kEscape);
@@ -211,6 +212,8 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
         [[fallthrough]];
       case kRowStart:
         if (dialect.has_comment && c == dialect.comment) {
+          // A comment line is bounded by max_line_size as a row is, so that a chunk boundary is never further away.
+          row_start = i;
           state = kComment;
           continue;
         }
@@ -313,7 +316,7 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
     }
   }
   if (at_eof && i >= size) {
-    if (i - row_start > dialect.max_line_size && !head && state != kRowStart && state != kCr && state != kComment) {
+    if (i - row_start > dialect.max_line_size && !head && state != kRowStart && state != kCr) {
       fail(Problem::kLineTooLong, row_start);
       result.open_quote = quote_at;
       result.open_quote_here = quote_here && (state == kQuoted || state == kEscape);
