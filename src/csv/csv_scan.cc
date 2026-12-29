@@ -142,7 +142,8 @@ class State final : public ScanState {
     if (c.reading) return false;
     if (c.holding != kNone && !TailBlocked(c)) return false;
     if (c.claimed != kNone) return false;
-    if (CanTake() || CanClaim(claimed_.load(std::memory_order_acquire))) return false;
+    // Only a context that holds no chunk takes one. One whose last row waits rests even if the next chunk is ready.
+    if ((c.holding == kNone && CanTake()) || CanClaim(claimed_.load(std::memory_order_acquire))) return false;
     if (Throwable()) return false;
     if (c.holding == kNone && AllTaken()) return false;
     return true;

@@ -2,7 +2,7 @@
 type: Guide
 title: "Python"
 description: "Run queries over PyArrow data using the Python API."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-23T19:16:55Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-23T19:16:55Z" }
 ---
 
 # Python
@@ -17,7 +17,7 @@ to filter a nullable Arrow column, compute a total and stream the selected value
 The filter keeps 1, 2 and 3. Adding 10 gives 11, 12 and 13, for a total of 36.
 
 Top-level helpers (`qe.from_arrow`, `qe.from_polars`, `qe.scan_parquet`,
-`qe.scan_vortex`, `qe.sql`, `qe.execute`, `qe.register`, `qe.unregister`,
+`qe.scan_csv`, `qe.scan_vortex`, `qe.sql`, `qe.execute`, `qe.register`, `qe.unregister`,
 `qe.tables`) run on a lazily created default session and runtime that use all
 available CPU cores. To write queries in SQL instead of chaining Python methods,
 see [SQL](sql.md), or connect through [ADBC](adbc.md).

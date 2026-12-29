@@ -2,7 +2,7 @@
 type: Guide
 title: "SQL"
 description: "Run lazy SQL queries through the Python API."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-25T17:01:05Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-25T17:01:05Z" }
 ---
 
 # SQL
@@ -97,7 +97,13 @@ Run `examples/sql_parquet.py` to query two files with a glob pattern:
 --8<-- "examples/sql_parquet.py"
 ```
 
-`FROM 'path'` and `FROM read_parquet('path')` do the same. The path can be:
+`FROM 'path'` reads a Parquet file as `FROM read_parquet('path')` does, and a CSV
+file as `FROM read_csv('path')` does. A file that starts as Parquet files do is
+Parquet. Otherwise a `.csv`, `.tsv` or `.txt` file is CSV, and so is a stream such as
+`/dev/stdin`; any other file and a directory are Parquet. A glob goes by the
+extension of its pattern. `read_csv` takes DuckDB's options, such as
+`delim`, `header` and `types`, and `qe.scan_csv(path, **options)` does the same in
+Python. For Parquet, the path can be:
 
 - a single file: `FROM 'sales.parquet'`
 - a directory of `.parquet` files: `FROM 'sales/'`
