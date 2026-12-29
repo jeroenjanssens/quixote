@@ -14,6 +14,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
 
 using namespace quixote;
 
@@ -153,16 +156,62 @@ int main() {
     const auto c = Write("c.csv", "k,v\n4,x\n");
     const auto two = ScanCsv(session, std::vector<std::string>{a, b});
     CHECK(two.schema().fields[1].type == Type::Float64);
-    auto rows = Rows(two);
-    std::sort(rows.begin(), rows.end());
-    CHECK(rows == (std::vector<std::string>{"1|10.0", "2|20.0", "3|2.5"}));
+    // File after file, in the order given.
+    CHECK(Rows(two) == (std::vector<std::string>{"1|10.0", "2|20.0", "3|2.5"}));
     const auto three = ScanCsv(session, std::vector<std::string>{a, b, c});
     CHECK(three.schema().fields[0].type == Type::Int64 && three.schema().fields[1].type == Type::Utf8);
     CHECK(Rows(three).size() == 4);
+    // A file without values, or without a value in a column, leaves the type to the others.
+    const auto none = Write("none.csv", "k,v\n");
+    const auto empty = Write("empty_v.csv", "k,v\n5,\n6,NA\n");
+    const auto quiet = ScanCsv(session, std::vector<std::string>{a, none, empty});
+    CHECK(quiet.schema().fields[0].type == Type::Int64 && quiet.schema().fields[1].type == Type::Int64);
+    CHECK(Rows(quiet) == (std::vector<std::string>{"1|10", "2|20", "5|∅", "6|∅"}));
+    // A double does not hold this integer exactly, so the column is text, with both values as written.
+    const auto exact = Write("exact.csv", "k,v\n7,9007199254740993\n");
+    const auto mixed = ScanCsv(session, std::vector<std::string>{exact, b});
+    CHECK(mixed.schema().fields[1].type == Type::Utf8);
+    CHECK(Rows(mixed) == (std::vector<std::string>{"7|9007199254740993", "3|2.5"}));
+    // A type given wins in every file.
+    CsvReadOptions given;
+    given.types = {{"v", Type::Float64}};
+    CHECK(ScanCsv(session, std::vector<std::string>{a, c}, given).schema().fields[1].type == Type::Float64);
     const auto other = Write("other.csv", "k,w\n1,2\n");
     CHECK(Contains(ErrorOf([&] { ScanCsv(session, std::vector<std::string>{a, other}); }),
                    "has the columns (k, w), but"));
   }
+
+  // Compressed input is refused with a clear error, whatever the encoding.
+  {
+    const auto gzip = Write("t.csv.gz", std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00", 8) + "abc\n");
+    CHECK(Contains(ErrorOf([&] { ScanCsv(session, gzip); }), "gzip"));
+    CsvReadOptions latin;
+    latin.encoding = "latin-1";
+    CHECK(Contains(ErrorOf([&] { ScanCsv(session, gzip, latin); }), "gzip"));
+  }
+
+#if !defined(_WIN32)
+  // More files than the process may have open: only those being read are open.
+  {
+    std::vector<std::string> many;
+    for (int i = 0; i < 300; ++i) many.push_back(Write("many" + std::to_string(i) + ".csv", "n\n" + std::to_string(i) + "\n"));
+    struct rlimit before{};
+    CHECK(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+    struct rlimit low = before;
+    low.rlim_cur = 128;
+    CHECK(::setrlimit(RLIMIT_NOFILE, &low) == 0);
+    std::string error;
+    uint64_t rows = 0;
+    try {
+      rows = Rows(ScanCsv(session, many)).size();
+    } catch (const EngineError& e) {
+      error = e.what();
+    }
+    CHECK(::setrlimit(RLIMIT_NOFILE, &before) == 0);
+    CHECK(error.empty());
+    CHECK(rows == 300);
+  }
+#endif
 
   std::filesystem::remove_all(folder);
   return 0;

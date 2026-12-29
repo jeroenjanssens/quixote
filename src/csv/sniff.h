@@ -44,6 +44,8 @@ struct Sniffed {
   bool header = false;
   std::vector<std::string> names;
   std::vector<CsvType> types;
+  // What the values of each column in the sample were, before options gave types. Several files merge them.
+  std::vector<TypeSniffer> values;
 };
 
 // `sample` is the start of the input; `whole` says that it is all of it. `source` names the input in errors. Throws

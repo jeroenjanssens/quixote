@@ -12,6 +12,7 @@
 #include "sql/ast.h"
 #include "sql/catalog.h"
 #include <quixote/error.h>
+#include <algorithm>
 #include <limits>
 #include <string>
 
@@ -65,24 +66,6 @@ CsvOptions Internal(const CsvReadOptions& given) {
   if (given.max_line_size == 0) Invalid("max_line_size is a number of bytes");
   options.max_line_size = given.max_line_size;
   return options;
-}
-
-// The type that holds the values of both, or VARCHAR.
-CsvType Common(CsvType a, CsvType b) {
-  if (a == b) return a;
-  const auto rank = [](CsvType t) {
-    return t == CsvType::kBigint ? 1 : t == CsvType::kDecimal ? 2 : t == CsvType::kDouble ? 3 : 0;
-  };
-  if (rank(a) && rank(b)) return rank(a) > rank(b) ? a : b;
-  if ((a == CsvType::kTimestamp && b == CsvType::kTimestampNs) || (a == CsvType::kTimestampNs && b == CsvType::kTimestamp))
-    return CsvType::kTimestampNs;
-  return CsvType::kVarchar;
-}
-
-CsvType KindOf(const Type& type) {
-  for (CsvType kind : kTypes)
-    if (detail::csv::TypeOf(kind) == type) return kind;
-  return CsvType::kVarchar;
 }
 
 std::string Names(const Schema& schema) {
@@ -187,36 +170,39 @@ Query ScanCsv(const Session& session, const std::vector<std::string>& paths, Csv
   const CsvOptions options = Internal(given);
   std::vector<std::shared_ptr<detail::csv::CsvInput>> inputs;
   std::vector<std::shared_ptr<detail::ScanPlan>> scans;
-  for (const auto& path : paths) {
-    inputs.push_back(detail::csv::CsvInput::Open(path));
-    scans.push_back(detail::csv::MakeCsvScan(inputs.back(), options));
+  std::vector<detail::csv::Sniffed> sniffed(paths.size());
+  for (size_t i = 0; i < paths.size(); ++i) {
+    inputs.push_back(detail::csv::CsvInput::Open(paths[i]));
+    scans.push_back(detail::csv::MakeCsvScan(inputs.back(), options, {}, &sniffed[i]));
   }
-  // The names must agree; the types become the common ones.
-  const Schema& first = scans[0]->schema();
-  std::vector<CsvType> common;
-  for (const auto& field : first.fields) common.push_back(KindOf(field.type));
-  for (size_t i = 1; i < scans.size(); ++i) {
-    const Schema& schema = scans[i]->schema();
-    bool same = schema.fields.size() == first.fields.size();
-    for (size_t c = 0; same && c < first.fields.size(); ++c) same = schema.fields[c].name == first.fields[c].name;
-    if (!same)
-      Invalid("CSV file '" + paths[i] + "' has the columns (" + Names(schema) + "), but '" + paths[0] + "' has (" +
-              Names(first) + ")");
-    for (size_t c = 0; c < common.size(); ++c) common[c] = Common(common[c], KindOf(schema.fields[c].type));
+  // The names must agree. A column whose type no option gives gets the type of the values of all files, as if they
+  // were one file; a file without a value in it does not count.
+  const auto& names = sniffed[0].names;
+  std::vector<detail::csv::TypeSniffer> values = sniffed[0].values;
+  for (size_t i = 1; i < paths.size(); ++i) {
+    if (sniffed[i].names != names)
+      Invalid("CSV file '" + paths[i] + "' has the columns (" + Names(scans[i]->schema()) + "), but '" + paths[0] +
+              "' has (" + Names(scans[0]->schema()) + ")");
+    for (size_t c = 0; c < values.size(); ++c) values[c].Merge(sniffed[i].values[c]);
   }
   CsvOptions typed = options;
   typed.types.clear();
-  for (size_t c = 0; c < common.size(); ++c) typed.types.emplace_back(first.fields[c].name, common[c]);
-  std::optional<Query> query;
-  for (size_t i = 0; i < scans.size(); ++i) {
-    bool differs = false;
-    for (size_t c = 0; c < common.size(); ++c) differs |= KindOf(scans[i]->schema().fields[c].type) != common[c];
-    // The scan of a file whose types are not the common ones sniffs it again with those types given.
-    auto scan = differs ? detail::csv::MakeCsvScan(inputs[i], typed) : scans[i];
-    Query part = FromScan(session, std::move(scan));
-    query = query ? query->UnionAll(std::move(part)) : std::move(part);
+  typed.all_varchar = false;
+  for (size_t c = 0; c < names.size(); ++c) {
+    // The type of the first file is that of the options, where they give one, since they win in every file.
+    const bool given = options.all_varchar || std::ranges::any_of(options.types, [&](const auto& type) {
+      return detail::FoldAscii(type.first) == detail::FoldAscii(names[c]);
+    });
+    typed.types.emplace_back(names[c], given ? sniffed[0].types[c] : values[c].Type());
   }
-  return *query;
+  std::vector<Query> parts;
+  for (size_t i = 0; i < paths.size(); ++i) {
+    bool differs = false;
+    for (size_t c = 0; c < names.size(); ++c) differs |= sniffed[i].types[c] != typed.types[c].second;
+    // A file whose types are not the common ones is sniffed again with those types given.
+    parts.push_back(FromScan(session, differs ? detail::csv::MakeCsvScan(inputs[i], typed) : scans[i]));
+  }
+  return detail::UnionAllInOrder(parts);
 }
 
 void EnableCsvSql(Session& session) {

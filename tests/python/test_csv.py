@@ -1,5 +1,8 @@
 """What a Python program relies on when it reads CSV: scan_csv's options, SQL on a CSV file, and the errors."""
 
+import subprocess
+import sys
+
 import pyarrow as pa
 import pytest
 
@@ -80,6 +83,30 @@ def test_sql_reads_csv_files(tmp_path):
         assert table(both).to_pydict() == {"n": [3]}
         with pytest.raises(ValueError, match="read_csv has no option 'colour'"):
             session.sql(f"SELECT * FROM read_csv('{path}', colour = 'red')").collect()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no /dev/stdin")
+def test_sql_reads_standard_input_from_a_regular_file(tmp_path):
+    # As in `program < data.csv`: standard input is then a regular file without an extension, and still CSV.
+    path = tmp_path / "data"
+    path.write_text("k,v\n1,a\n2,b\n")
+    program = "import quixote as qe, pyarrow as pa; print(pa.table(qe.sql(\"SELECT sum(k) AS s FROM '/dev/stdin'\").collect())['s'][0])"
+    with open(path, "rb") as stdin:
+        done = subprocess.run([sys.executable, "-c", program], stdin=stdin, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "3"
+
+
+def test_from_path_reads_parquet_by_its_content_under_any_name(tmp_path):
+    parquet = pytest.importorskip("pyarrow.parquet")
+    path = tmp_path / "donn\u00e9es.txt"
+    parquet.write_table(pa.table({"x": [1, 2]}), path)
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        try:
+            got = table(session.sql(f"SELECT sum(x) AS s FROM '{path}'"))
+        except NotImplementedError:
+            pytest.skip("built without Parquet")
+        assert got.to_pydict() == {"s": [3]}
 
 
 def test_scan_csv_on_the_default_session(tmp_path):

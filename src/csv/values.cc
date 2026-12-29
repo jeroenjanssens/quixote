@@ -399,6 +399,19 @@ void TypeSniffer::Add(std::string_view value) {
   }
 }
 
+void TypeSniffer::Merge(const TypeSniffer& other) {
+  if (!other.seen_) return;
+  if (!seen_) {
+    *this = other;
+    return;
+  }
+  // What every value fits, of both; and what any value was, of either.
+  boolean_ &= other.boolean_, bigint_ &= other.bigint_, decimal_ &= other.decimal_, number_ &= other.number_;
+  date_ &= other.date_, time_ &= other.time_, stamp_ &= other.stamp_, zoned_ &= other.zoned_;
+  nanos_fit_ &= other.nanos_fit_;
+  inexact_integer_ |= other.inexact_integer_, any_zoned_ |= other.any_zoned_, nanos_ |= other.nanos_;
+}
+
 CsvType TypeSniffer::Type() const {
   if (!seen_) return CsvType::kVarchar;
   if (boolean_) return CsvType::kBoolean;

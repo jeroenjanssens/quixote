@@ -576,7 +576,9 @@ std::unique_ptr<OpenedFilesMap> SessionCatalog::TakeOpened() noexcept {
   return std::move(opened_);
 }
 
-bool KnownFileFormat(std::string_view format) { return format == "parquet" || format == "vortex" || format == "csv"; }
+bool KnownFileFormat(std::string_view format) { return KnownWriteFormat(format) || format == "csv"; }
+
+bool KnownWriteFormat(std::string_view format) { return format == "parquet" || format == "vortex"; }
 
 std::string FileFormatLabel(std::string_view format) {
   if (format == "csv") return "CSV";
@@ -804,14 +806,17 @@ std::string FormatOfPath(const std::string& path) {
     return extension == ".csv" || extension == ".tsv" || extension == ".txt";
   };
   if (HasGlob(path)) return csv_extension(path) ? "csv" : "parquet";
+  const bool standard_input = IsDescriptorPath(path);
+  const auto where = PathFromText(path);
   std::error_code ec;
-  const auto status = std::filesystem::status(path, ec);
+  const auto status = std::filesystem::status(where, ec);
   if (ec || status.type() == std::filesystem::file_type::not_found) return csv_extension(path) ? "csv" : "parquet";
   if (status.type() == std::filesystem::file_type::directory) return "parquet";
   // Parquet cannot be read without seeking, so standard input and a named pipe are CSV.
   if (status.type() != std::filesystem::file_type::regular) return "csv";
+  if (standard_input) return "csv";  // Reading its first bytes here would take them from the scan.
   char magic[4] = {};
-  std::ifstream file(path, std::ios::binary);
+  std::ifstream file(where, std::ios::binary);
   file.read(magic, sizeof magic);
   const auto got = file.gcount();
   if (got == 4 && std::string_view(magic, 4) == "PAR1") return "parquet";

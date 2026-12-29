@@ -807,7 +807,7 @@ class Parser {
       Advance();
     } while (MatchSym(","));
     // The options can stand in any order, so what they mean together is known only now.
-    if (!detail::KnownFileFormat(c.format))
+    if (!detail::KnownWriteFormat(c.format))
       Fail(format_at, "COPY only supports FORMAT PARQUET or FORMAT VORTEX", ErrorCode::NotImplemented);
     if (c.format != "parquet") {
       if (!c.compression.empty() || c.compression_level)

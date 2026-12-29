@@ -75,6 +75,8 @@ class TypeSniffer {
   void Add(std::string_view value);
   CsvType Type() const;
   bool Seen() const { return seen_; }
+  // As if this one had been given the values of `other` too.
+  void Merge(const TypeSniffer& other);
 
  private:
   bool seen_ = false;

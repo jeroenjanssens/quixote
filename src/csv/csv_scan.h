@@ -19,9 +19,10 @@ struct CsvScanSettings {
   uint64_t chunk_bytes = uint64_t{8} << 20;
 };
 
-// Sniffs the input and plans a scan of it. Throws EngineError for an input that cannot be read as CSV.
+// Sniffs the input and plans a scan of it, and gives what the sniffer found to `sniffed` if that is not null. Throws
+// EngineError for an input that cannot be read as CSV.
 std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const CsvOptions& options,
-                                      CsvScanSettings settings = {});
+                                      CsvScanSettings settings = {}, Sniffed* sniffed = nullptr);
 
 Type TypeOf(CsvType type);
 

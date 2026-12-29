@@ -30,6 +30,8 @@ struct UnreadColumn;
 std::string FoldAscii(std::string_view text);
 // Whether an optional component reads and writes files of this format, by its lower-case name.
 bool KnownFileFormat(std::string_view format);
+// The formats that COPY ... TO can write, a part of those.
+bool KnownWriteFormat(std::string_view format);
 // Display name of a lower-case format name: "parquet" -> "Parquet".
 std::string FileFormatLabel(std::string_view format);
 // The format of a path in FROM 'path': "csv" or "parquet", by its first bytes, its kind and its extension.

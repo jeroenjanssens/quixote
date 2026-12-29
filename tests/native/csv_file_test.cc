@@ -66,6 +66,7 @@ int main() {
     const auto input = CsvInput::Open(file.string());
     std::ofstream(file, std::ios::binary | std::ios::app) << "5,6\n";
     CHECK(Throws([&] { input->CheckUnchanged(); }));
+    CHECK(Throws([&] { ReadAt(*input, 0, 4); }));
   }
   {
     Write(file, "a,b\n1,2\n3,4\n");
@@ -74,13 +75,14 @@ int main() {
     Write(other, "x,y\n7,8\n9,0\n");  // as long as the first
     fs::rename(other, file);
     CHECK(Throws([&] { input->CheckUnchanged(); }));
-    // The input still reads the file it opened.
-    CHECK(ReadAt(*input, 0, 4) == "a,b\n");
+    // A read opens the path again, and refuses the file that is there now.
+    CHECK(Throws([&] { ReadAt(*input, 0, 4); }));
   }
   {
     const auto input = CsvInput::Open(file.string());
     fs::remove(file);
     CHECK(Throws([&] { input->CheckUnchanged(); }));
+    CHECK(Throws([&] { ReadAt(*input, 0, 4); }));
   }
 
   // A missing path and a directory.

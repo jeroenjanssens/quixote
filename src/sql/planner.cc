@@ -411,7 +411,11 @@ detail::FileOption CsvOption(const TableRefAst& ref, size_t i) {
     option.value = std::move(list);
   } else if (value.kind == ExprKind::Call && value.text == "struct_pack") {
     detail::FileOption::Pairs pairs;
-    for (size_t k = 0; k < value.args.size(); ++k) pairs.emplace_back(value.arg_names[k], text(value.args[k]));
+    for (size_t k = 0; k < value.args.size(); ++k) {
+      if (k >= value.arg_names.size() || value.arg_names[k].empty())
+        Fail(value.args[k].pos, option.name + " needs a column name for each type, as in {'price': 'DOUBLE'}");
+      pairs.emplace_back(value.arg_names[k], text(value.args[k]));
+    }
     option.value = std::move(pairs);
   } else {
     Fail(value.pos, option.name + " takes TRUE or FALSE, a number, a text, a list of texts or a struct of texts");

@@ -15,6 +15,11 @@ inline std::filesystem::path PathFromText(std::string_view text) {
   return std::filesystem::path(std::string(text));
 #endif
 }
+// Whether a path names a descriptor of the process, as /dev/stdin does. It is a stream even when it comes from a
+// regular file, as in `program < data.csv`: opening it again gives the same descriptor, not the file.
+inline bool IsDescriptorPath(std::string_view path) {
+  return path == "/dev/stdin" || path.starts_with("/dev/fd/") || path.starts_with("/proc/self/fd/");
+}
 inline std::string PathText(const std::filesystem::path& path) {
 #if defined(_WIN32)
   const auto text = path.u8string();

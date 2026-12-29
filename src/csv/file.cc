@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "csv/file.h"
 #include "file_error.h"
+#include "path_text.h"
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -42,7 +43,7 @@ class TextInput final : public CsvInput {
   throw FileError({static_cast<int>(error), std::system_category()}, path);
 }
 
-// Closes the handle unless it is given away.
+// Closes the handle.
 struct Handle {
   HANDLE value = INVALID_HANDLE_VALUE;
   explicit Handle(HANDLE h) : value(h) {}
@@ -51,9 +52,9 @@ struct Handle {
   ~Handle() {
     if (value != INVALID_HANDLE_VALUE) CloseHandle(value);
   }
-  HANDLE Release() { return std::exchange(value, INVALID_HANDLE_VALUE); }
 };
 
+// A file on disk, opened for each read, so that a scan of many files keeps open only those it reads.
 class FileInput final : public CsvInput {
  public:
   struct Version {
@@ -61,9 +62,7 @@ class FileInput final : public CsvInput {
     int64_t size = 0, written = 0;
     bool operator==(const Version&) const = default;
   };
-  FileInput(HANDLE file, std::string path, Version version)
-      : file_(file), path_(std::move(path)), version_(version) {}
-  ~FileInput() override { CloseHandle(file_); }
+  FileInput(std::string path, Version version) : path_(std::move(path)), version_(version) {}
   static bool Describe(HANDLE file, Version& version) {
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(file, &info)) return false;
@@ -73,28 +72,34 @@ class FileInput final : public CsvInput {
                                     info.ftLastWriteTime.dwLowDateTime)};
     return true;
   }
+  static HANDLE OpenPath(const std::string& path, DWORD access) {
+    return CreateFileW(win32::Widen(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+  }
   uint64_t size() const override { return static_cast<uint64_t>(version_.size); }
   const std::string& path() const override { return path_; }
   void Read(uint64_t offset, std::span<char> out) const override {
+    // The file at the path is the one that was planned, before and after the read.
+    Handle file(OpenPath(path_, GENERIC_READ));
+    if (file.value == INVALID_HANDLE_VALUE) Changed(path_);
+    Version now;
+    if (!Describe(file.value, now) || now != version_) Changed(path_);
     while (!out.empty()) {
       DWORD got = 0;
-      if (!win32::TransferAt(false, file_, offset, out.data(), win32::Chunk(out.size()), &got)) Fail(path_);
+      if (!win32::TransferAt(false, file.value, offset, out.data(), win32::Chunk(out.size()), &got)) Fail(path_);
       if (got == 0) Changed(path_);
       offset += got;
       out = out.subspan(got);
     }
+    if (!Describe(file.value, now) || now != version_) Changed(path_);
   }
   void CheckUnchanged() const override {
-    // The open handle sees changes in place; the path, a file renamed over it.
-    Version now, at_path;
-    if (!Describe(file_, now) || now != version_) Changed(path_);
-    Handle again(CreateFileW(win32::Widen(path_).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (again.value == INVALID_HANDLE_VALUE || !Describe(again.value, at_path) || at_path != version_) Changed(path_);
+    Handle again(OpenPath(path_, 0));
+    Version now;
+    if (again.value == INVALID_HANDLE_VALUE || !Describe(again.value, now) || now != version_) Changed(path_);
   }
 
  private:
-  HANDLE file_;
   std::string path_;
   Version version_;
 };
@@ -103,7 +108,7 @@ class FileInput final : public CsvInput {
   throw FileError({error, std::generic_category()}, path);
 }
 
-// Closes the descriptor unless it is given away.
+// Closes the descriptor.
 struct Descriptor {
   int value = -1;
   explicit Descriptor(int fd) : value(fd) {}
@@ -112,9 +117,9 @@ struct Descriptor {
   ~Descriptor() {
     if (value >= 0) ::close(value);
   }
-  int Release() { return std::exchange(value, -1); }
 };
 
+// A regular file, opened for each read, so that a scan of many files keeps open only those it reads.
 class FileInput final : public CsvInput {
  public:
   struct Version {
@@ -132,13 +137,17 @@ class FileInput final : public CsvInput {
 #endif
     return {stat.st_dev, stat.st_ino, stat.st_size, {written.tv_sec, written.tv_nsec}};
   }
-  FileInput(int fd, std::string path, Version version) : fd_(fd), path_(std::move(path)), version_(version) {}
-  ~FileInput() override { ::close(fd_); }
+  FileInput(std::string path, Version version) : path_(std::move(path)), version_(version) {}
   uint64_t size() const override { return static_cast<uint64_t>(version_.size); }
   const std::string& path() const override { return path_; }
   void Read(uint64_t offset, std::span<char> out) const override {
+    // The file at the path is the one that was planned, before and after the read.
+    Descriptor fd(::open(path_.c_str(), O_RDONLY | O_CLOEXEC));
+    if (fd.value < 0) Changed(path_);
+    struct stat stat;
+    if (::fstat(fd.value, &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
     while (!out.empty()) {
-      const ssize_t got = ::pread(fd_, out.data(), out.size(), static_cast<off_t>(offset));
+      const ssize_t got = ::pread(fd.value, out.data(), out.size(), static_cast<off_t>(offset));
       if (got < 0) {
         if (errno == EINTR) continue;
         Fail(path_);
@@ -147,16 +156,14 @@ class FileInput final : public CsvInput {
       offset += static_cast<uint64_t>(got);
       out = out.subspan(static_cast<size_t>(got));
     }
+    if (::fstat(fd.value, &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
   }
   void CheckUnchanged() const override {
-    // The descriptor sees changes in place; the path, a file renamed over it.
     struct stat stat;
-    if (::fstat(fd_, &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
     if (::stat(path_.c_str(), &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
   }
 
  private:
-  int fd_;
   std::string path_;
   Version version_;
 };
@@ -176,9 +183,7 @@ std::shared_ptr<CsvInput> CsvInput::Open(const std::string& path) {
   if (GetFileType(file.value) == FILE_TYPE_DISK) {
     FileInput::Version version;
     if (!FileInput::Describe(file.value, version)) Fail(path);
-    auto input = std::make_shared<FileInput>(file.value, path, version);
-    file.Release();
-    return input;
+    return std::make_shared<FileInput>(path, version);
   }
   // A pipe or a console: read it whole, from the handle that is open, since opening a named pipe again would take
   // another instance of it. A pipe ignores the offset.
@@ -204,12 +209,8 @@ std::shared_ptr<CsvInput> CsvInput::Open(const std::string& path) {
   struct stat stat;
   if (::fstat(fd.value, &stat) < 0) Fail(path);
   if (S_ISDIR(stat.st_mode)) Fail(path, EISDIR);
-  if (S_ISREG(stat.st_mode)) {
-    auto input = std::make_shared<FileInput>(fd.value, path, FileInput::Describe(stat));
-    fd.Release();
-    return input;
-  }
-  // Standard input, a named pipe or a device: read it whole, once.
+  if (S_ISREG(stat.st_mode) && !IsDescriptorPath(path)) return std::make_shared<FileInput>(path, FileInput::Describe(stat));
+  // Standard input, also from a regular file, a named pipe or a device: read it whole, once.
   std::string text;
   std::vector<char> buffer(1 << 16);
   for (;;) {

@@ -277,17 +277,25 @@ atomic token, inflates one chunk from bytes already read, releases the token
 and wakes the query. The bytes read ahead count against the bound on work in
 progress.
 
-`/dev/stdin` and `-` are CSV unless their content says Parquet, also when
-standard input is redirected from a regular file.
+`/dev/stdin` is CSV and is read once as a stream, also when standard input is
+redirected from a regular file: opening it again would give the descriptor, not
+the file, and on macOS one that shares its offset. Its content is not looked
+at to choose the format, because that would take bytes from the scan. So are
+`/dev/fd/N` and `/proc/self/fd/N`. `-` is the command-line program's.
 
-When a query plans a file and when it runs it, the reader checks that the
-file's size, modification time and inode have not changed, through the open
-descriptor and through the path, so that a file renamed over the path counts as
-a change too, and fails if they have. A file that grows during a query is an error.
+A regular file is opened for each read and closed after it, so that a scan of
+many files, as a glob gives, keeps open only those that it reads. Each read
+checks that the file's size, modification time and inode are those seen when
+the query was planned, before and after it reads, and the path is checked again
+after each chunk, so a file renamed over the path counts as a change too. A
+file that grows during a query is an error. Opening costs a system call for
+each chunk of 8 MiB.
 
 ### Gzip
 
-A file that starts with `1f 8b` is gzip, whatever its name. It is inflated in
+A file that starts with `1f 8b` is gzip, whatever its name. Until gzip can
+be read, such a file is an error that says so, whatever the encoding. It is
+inflated in
 order by whichever context holds the token, as above. Members are
 read one after another, each member's CRC and length are checked, and zero
 bytes after the last member are ignored. Other bytes there are an error. The
@@ -499,11 +507,15 @@ code that writes files moves from the Parquet library into the core for this.
   ExecutionOptions)` and `EnableCsvSql(session)`. The library is `quixote_csv`,
   built by default and installed with the SDK. It depends on the core, and on
   zlib-ng only if measurement chooses it.
-- Several files are read one after another. Their column names must agree, and
-  each file is sniffed: a column gets the type that holds its values in every
-  file (BIGINT, DECIMAL and DOUBLE widen to the larger, other pairs make
-  VARCHAR), and a file whose sniffed types differ is sniffed again with those
-  types given. `sample_size=-1` samples the whole file.
+- Several files are read one after another, as a balanced tree of unions.
+  Their column names must agree. Each file is sniffed, and the sniffer's state
+  of each column, what all of its values fit, is merged over the files, so a
+  column gets the type it would get if the files were one: a file without a
+  value in the column counts for nothing, and an integer that a double does not
+  hold beside a fraction makes VARCHAR, as within one file. A type given by an
+  option wins in every file. A file whose sniffed types differ from the common
+  ones is sniffed again with those given. `sample_size=-1` samples the whole
+  file.
 - Python: `qe.scan_csv(path, **options)` and `Query.sink_csv(path,
   **options)`, with the same options as SQL.
 - ADBC: through SQL.

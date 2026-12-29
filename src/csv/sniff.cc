@@ -87,6 +87,7 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   if (StartsWith(sample, "\xEF\xBB\xBF")) start = 3;
   if (StartsWith(sample, "\xFF\xFE") || StartsWith(sample, "\xFE\xFF"))
     Fail(source, "is UTF-16; convert it to UTF-8 first");
+  if (StartsWith(sample, "\x1f\x8b")) Fail(source, "is compressed with gzip, which CSV reading cannot do yet; decompress it first");
   // UTF-16 without a byte order mark has a NUL in every other byte of ASCII text.
   if (!sample.empty() && std::count(sample.begin(), sample.end(), '\0') * 4 > static_cast<std::ptrdiff_t>(sample.size()))
     Fail(source, "is UTF-16 or binary; convert it to UTF-8 first");
@@ -175,13 +176,17 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
   }
   const auto& rows = first.rows;
-  auto types_of = [&](size_t from) {
+  auto sniff_values = [&](size_t from) {
     std::vector<TypeSniffer> sniffers(columns);
     for (size_t r = from; r < rows.size(); ++r)
       for (size_t c = 0; c < columns && c < rows[r].size(); ++c) {
         const auto& field = rows[r][c];
         if (!IsNullField(field.text, field.quoted, CsvType::kBigint, options)) sniffers[c].Add(TrimSpaces(field.text));
       }
+    return sniffers;
+  };
+  auto types_of = [&](size_t from) {
+    const auto sniffers = sniff_values(from);
     std::vector<CsvType> types;
     for (auto& sniffer : sniffers) types.push_back(sniffer.Type());
     return types;
@@ -203,7 +208,8 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     }
     sniffed.header = all_text || misfit;
   }
-  sniffed.types = types_of(sniffed.header ? 1 : 0);
+  sniffed.values = sniff_values(sniffed.header ? 1 : 0);
+  for (const auto& values : sniffed.values) sniffed.types.push_back(values.Type());
 
   // Names: empty ones are column<n>, counted from 0, and repeated ones get _1, _2 and so on, as in DuckDB. Names repeat
   // when they are equal but for the case of ASCII letters, because SQL compares them so.

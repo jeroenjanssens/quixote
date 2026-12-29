@@ -1012,7 +1012,7 @@ class Plan final : public ScanPlan {
 }  // namespace
 
 std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const CsvOptions& options,
-                                      CsvScanSettings settings) {
+                                      CsvScanSettings settings, Sniffed* sniffed) {
   auto planned = std::make_shared<Planned>();
   planned->input = std::move(input);
   planned->options = options;
@@ -1022,6 +1022,7 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
   planned->input->Read(0, {sample.data(), sample.size()});
   planned->sniffed = Sniff({sample.data(), sample.size()}, sample_size == planned->size, options,
                            "CSV file '" + planned->input->path() + "'");
+  if (sniffed) *sniffed = planned->sniffed;
   for (size_t c = 0; c < planned->sniffed.names.size(); ++c)
     planned->schema.fields.push_back({planned->sniffed.names[c], TypeOf(planned->sniffed.types[c]), true, {}});
   planned->chunk_bytes = std::max<uint64_t>(settings.chunk_bytes, 1);
