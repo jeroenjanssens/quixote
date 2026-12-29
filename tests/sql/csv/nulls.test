@@ -42,6 +42,18 @@ id int64  score utf8
 5         None
 6         2.5
 
+# A list that is given applies to every column, text included, as in DuckDB.
+query
+SELECT id, score, word FROM read_csv('tests/fixtures/csv/na_tokens.csv', nullstr = 'NA') ORDER BY id
+----
+id int64  score utf8  word utf8
+1         NULL        NULL
+2         N/A         N/A
+3         "NULL"      "NULL"
+4         null        null
+5         None        None
+6         2.5         text
+
 # A typed column reads spaces around a value. Text keeps them. DuckDB reads " 2.5 " as text.
 skipif duckdb
 query

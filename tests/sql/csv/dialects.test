@@ -32,14 +32,14 @@ query
 SELECT id, name FROM 'tests/fixtures/csv/backslash_escape.csv' ORDER BY id
 ----
 id int64  name utf8
-1         "say ""hi"""
+1         "say \"hi\""
 2         back\slash
 
 query
 SELECT id, name FROM read_csv('tests/fixtures/csv/backslash_escape.csv', escape = '\') ORDER BY id
 ----
 id int64  name utf8
-1         "say ""hi"""
+1         "say \"hi\""
 2         back\slash
 
 # Comments are off by default, so the comment line is the header, which has one field. DuckDB finds comments itself.

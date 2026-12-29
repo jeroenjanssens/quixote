@@ -51,7 +51,7 @@ query
 SELECT id, name FROM 'tests/fixtures/csv/escaped_quote.csv' ORDER BY id
 ----
 id int64  name utf8
-1         "ada ""the countess"" lovelace"
+1         "ada \"the countess\" lovelace"
 2         alan turing
 3         grace hopper
 
@@ -64,7 +64,7 @@ id int64  name utf8               n int64
 3         grace hopper        12
 
 # The count of every file is that of its rows, whatever its quirk.
-foreach file plain quoted_delimiter embedded_newline escaped_quote crlf utf8 bom all_quoted no_final_newline
+foreach file plain quoted_delimiter embedded_newline escaped_quote crlf utf8 bom all_quoted no_final_newline lone_cr blank_lines
 
 query
 SELECT count(*) AS n FROM 'tests/fixtures/csv/${file}.csv'
@@ -73,3 +73,11 @@ n int64
 3
 
 endloop
+
+# DuckDB does not find the dialect of a file with mixed line endings.
+skipif duckdb
+query
+SELECT count(*) AS n FROM 'tests/fixtures/csv/mixed_endings.csv'
+----
+n int64
+3

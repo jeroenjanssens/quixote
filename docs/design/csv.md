@@ -9,7 +9,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
 
 Status: proposed 2026-12-29, for the goal in
 [CSV and the command line](../development-goal.md#csv-and-the-command-line).
-Revised after four adversarial review rounds; the fourth found no blocking problem. This page holds the
+Revised after four adversarial review rounds, the fourth of which found no blocking problem, and after roborev's reviews of each commit. This page holds the
 contracts. The code may change freely behind them.
 
 ## What already exists
@@ -105,8 +105,12 @@ Reading happens in two passes over each chunk:
    run, and its complement the other. Each run records its end state, its
    number of rows and of lines (counted as the machine ends them: `\r\n` once,
    a lone `\r` once), the offsets of its first and last row end, the line on
-   which its open row started, and its first structural error with that error's
-   row. Pass 1 keeps no index of rows.
+   which its open row started, the number of fields of the row it starts in
+   the middle of and of the row it ends in the middle of, and its first
+   structural error with that error's row. Resolution adds the fields of a row
+   split across chunks, so a row with too many fields is found also when it
+   crosses a boundary and there is no pass 2. A run stops at its first error,
+   because a chunk is never read past an error. Pass 1 keeps no index of rows.
 2. **Resolution.** Chunks are resolved in file order. The first starts at a row
    start, and each next one starts in the state its predecessor's chosen run
    ended in. Resolving adds up row and line counts, so the first row number and
@@ -141,11 +145,21 @@ if no context has claimed it, is always admitted, so the bound never stops
 progress. Releasing a chunk that frees a place under the bound wakes the
 query.
 
-With `end_row`, the scan admits one chunk at a time until the resolved rows
-reach it, so `LIMIT 10` reads one chunk, not one per context. For a caller
-that streams and may stop at any time (`CallerMayStop` without `end_row`), the
-scan admits chunks as `MayBeginPart` and `WantedContexts` allow, as the Parquet
-scan does, and these double as the caller goes on taking rows.
+**When the consumer may stop early.** With `end_row`, the scan first admits
+one chunk, so `LIMIT 10` reads one chunk, not one per context. Once that chunk
+is resolved and `end_row` is not reached, it admits as many chunks as the
+remaining rows need, estimated from the rows per chunk resolved so far, within
+the usual bound, so `LIMIT 5000000` reads in parallel.
+
+For a caller that streams and may stop at any time (`CallerMayStop` without
+`end_row`), the scan keeps its own admission limit. It starts at one chunk and
+doubles each time the scan delivers the last batch of a chunk, up to the usual
+bound. The pipeline calls `Next` for more rows only while its output has room,
+so a caller that stops taking rows stops the growth, and one that keeps taking
+them reaches full parallelism. `MayBeginPart` and `WantedContexts` do not help
+here: they hold back only queries with extra contexts for reads by the
+application, which a local file has not. The next chunk to be resolved is
+always admitted, and every raise of the limit wakes the query.
 
 **Which chunk a context converts.** A context takes the chunk for pass 2
 atomically: the oldest resolved chunk that no context has taken. `NextOrdinal`
@@ -156,14 +170,16 @@ and the pipeline never rests all of them past it.
 
 **Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
 of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
-returns `Yield`. When it has nothing to do at all (its chunks are not resolved,
-or it has none, and nothing is left to claim), it returns `Waiting`; the
-resolver's wake after each advance starts it again. A context returns `HasToRest` only when it has finished pass 1
-of every chunk it was admitted to and none of them is resolved, some chunk is
-still left to claim, and the admission bound lets it claim none. Once no chunk
-is left to claim, `HasToRest` is false, so `Next` can return `Finished`, and
-claiming the last chunk wakes the query. It returns nothing from `NextOrdinal`
-until its chunk is resolved. An ordered slot is taken only for a `Ready`
+returns `Yield`. `HasToRest` is true exactly when `Next` would return `Waiting`
+without starting a read: no resolved chunk that the context can take for pass
+2, no chunk that it may claim for pass 1, and some chunk still unresolved. The
+pipeline then does not call `Next` and does not count the context as active,
+so contexts never wake each other in a loop. `HasToRest` is false once every
+chunk is resolved and taken, so `Next` can return `Finished`. Each change that
+makes it false wakes the query: an advance of the resolved front, the release
+of a chunk under the bound, a raise of the admission limit, and the claim of
+the last chunk. A context returns nothing from `NextOrdinal` until it has a
+resolved chunk to take. An ordered slot is taken only for a `Ready`
 batch, so a context that yields holds none. The scan's `KeepsOrderWithin`
 returns false, because a chunk of short rows holds more rows than the
 pipeline's default order window.
@@ -174,8 +190,11 @@ The SIMD classifier finds `"`, the delimiter, `\n` and `\r` in 64-byte blocks
 on NEON and AVX2, and computes quote masks with a carry-less multiplication
 (PMULL or PCLMUL). Quote parity equals the state machine only when every quote
 in a block opens a field, closes one, or is doubled inside one. The classifier
-checks that per block and hands any other block to the scalar machine, for
-both runs. A scalar machine handles everything and is the reference. Tests
+checks that per block and per run, and hands a block that fails for one run to
+the scalar machine for that run only. The run from the wrong state usually
+fails at its first quote and then stops, so in the default strict mode it
+costs little. With `strict_mode=false` it does not stop, and such a file may
+take the scalar machine for one of the runs. A scalar machine handles everything and is the reference. Tests
 check that both agree at every boundary and tail.
 
 ### Errors
@@ -255,9 +274,10 @@ stops, the producer stops.
 
 The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
 
-- **Delimiter**: `,`, `;`, tab or `|`, whichever gives the most rows of an
-  equal number of fields, counted with quotes respected, and then the most
-  fields. On a tie, `,`.
+- **Delimiter**: of `,`, `;`, tab and `|`, those that occur in the sample
+  outside quotes compete. The one that gives the most rows of an equal number
+  of fields, counted with quotes respected, wins, and then the one with the
+  most fields. On a tie, and when none occurs, `,`.
 - **Quote** `"`. **Escape**: the sample is parsed with `""` and with a
   backslash. A backslash is chosen only when the sample parses without error
   with it and fails with `""`; otherwise `""`.
@@ -426,8 +446,9 @@ code that writes files moves from the Parquet library into the core for this.
   be read without seeking. A directory is Parquet, as today. A glob must match
   files of one format. Looking at the content is I/O, so it happens where the
   planner opens files, not in the parser.
-- `COPY ... TO 'file.csv'` without `FORMAT` writes CSV. This changes what such
-  a statement did before, which wrote Parquet.
+- `COPY ... TO` without `FORMAT` chooses by the extension as reading does:
+  `.csv` and `.txt` write CSV, and `.tsv` writes CSV with a tab. This changes
+  what such a statement did before, which wrote Parquet.
 
 ## C++ and Python
 

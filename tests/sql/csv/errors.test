@@ -1,11 +1,13 @@
 # What the reader refuses, and where it says the problem is.
 
+# DuckDB falls back to one column and reads the rest of the file into it.
 skipif duckdb
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/unterminated.csv'
 ----
 the quote that opens on line 3 is never closed
 
+# DuckDB's message words the error differently.
 skipif duckdb
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/invalid_utf8.csv'
@@ -19,6 +21,7 @@ id int64  name utf8
 1         ok
 2         café
 
+# DuckDB's message does not name UTF-16.
 skipif duckdb
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/utf16.csv'
@@ -32,12 +35,14 @@ SELECT * FROM 'tests/fixtures/csv/utf16_no_bom.csv'
 ----
 is UTF-16
 
+# DuckDB's message words the error differently.
 skipif duckdb
 statement error Invalid
 SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', max_line_size = 10)
 ----
 line 1 is longer than 10 bytes
 
+# DuckDB reads an empty file as one column without rows.
 skipif duckdb
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/empty.csv'

@@ -9,6 +9,7 @@ FROM 'tests/fixtures/csv/types.csv' LIMIT 1
 b utf8   i utf8  d utf8  day utf8  ts utf8    tz utf8                   txt utf8
 BOOLEAN  BIGINT  DOUBLE  DATE      TIMESTAMP  TIMESTAMP WITH TIME ZONE  VARCHAR
 
+# DuckDB returns its own types, which sqltest prints by other names.
 skipif duckdb
 query
 SELECT b, i, d, day, ts, tz, txt FROM 'tests/fixtures/csv/types.csv' ORDER BY i

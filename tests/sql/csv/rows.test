@@ -41,7 +41,7 @@ query
 SELECT id, text FROM 'tests/fixtures/csv/inch_quote.csv' ORDER BY id
 ----
 id int64  text utf8
-1         "5"" pipe"
+1         "5\" pipe"
 2         plain
 
 # Spaces between a delimiter and a quote do not count.
@@ -69,12 +69,13 @@ SELECT * FROM 'tests/fixtures/csv/stray_quote.csv'
 ----
 line 3: text after the closing quote
 
+# With strict_mode=false DuckDB keeps only the quoted part, where Python and Quixote append the rest.
 skipif duckdb
 query
 SELECT id, text FROM read_csv('tests/fixtures/csv/stray_quote.csv', strict_mode = false) ORDER BY id
 ----
 id int64  text utf8
-1         "5"" pipe"
+1         "5\" pipe"
 2         ab
 3         plain
 
