@@ -158,8 +158,14 @@ bound. The pipeline calls `Next` for more rows only while its output has room,
 so a caller that stops taking rows stops the growth, and one that keeps taking
 them reaches full parallelism. `MayBeginPart` and `WantedContexts` do not help
 here: they hold back only queries with extra contexts for reads by the
-application, which a local file has not. The next chunk to be resolved is
-always admitted, and every raise of the limit wakes the query.
+application, which a local file has not. Every raise of the limit wakes the
+query.
+
+The limits above give way only where progress needs it: the next chunk to be
+resolved is admitted beyond them when no resolved chunk is still unreleased,
+or when a converter needs it to finish a row that continues into it. A row
+longer than a chunk therefore completes, and a caller that wanted only the
+first rows still gets one chunk read, not one per context.
 
 **Which chunk a context converts.** A context takes the chunk for pass 2
 atomically: the oldest resolved chunk that no context has taken. `NextOrdinal`
@@ -171,8 +177,9 @@ and the pipeline never rests all of them past it.
 **Waiting.** `Next` does a bounded piece of work: pass 1 of a chunk, or a batch
 of pass 2. When it has done pass 1 and has no resolved rows to deliver, it
 returns `Yield`. `HasToRest` is true exactly when `Next` would return `Waiting`
-without starting a read: no resolved chunk that the context can take for pass
-2, no chunk that it may claim for pass 1, and some chunk still unresolved. The
+without starting a read: the context has no rows of its own chunk left to
+convert, there is no resolved chunk that it can take for pass 2 and no chunk
+that it may claim for pass 1, and some chunk is still unresolved. The
 pipeline then does not call `Next` and does not count the context as active,
 so contexts never wake each other in a loop. `HasToRest` is false once every
 chunk is resolved and taken, so `Next` can return `Finished`. Each change that
@@ -274,10 +281,11 @@ stops, the producer stops.
 
 The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
 
-- **Delimiter**: of `,`, `;`, tab and `|`, those that occur in the sample
-  outside quotes compete. The one that gives the most rows of an equal number
-  of fields, counted with quotes respected, wins, and then the one with the
-  most fields. On a tie, and when none occurs, `,`.
+- **Delimiter**: of `,`, `;`, tab and `|`, only those that split rows compete:
+  those whose most common number of fields in the sample, counted with quotes
+  respected, is 2 or more. The one with the most rows of that number wins, and
+  then the one with the higher number. On a tie, and when none splits rows,
+  `,`. So a stray `;` in a note or a text does not win over `,`.
 - **Quote** `"`. **Escape**: the sample is parsed with `""` and with a
   backslash. A backslash is chosen only when the sample parses without error
   with it and fails with `""`; otherwise `""`.
