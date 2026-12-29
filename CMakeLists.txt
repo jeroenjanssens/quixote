@@ -202,6 +202,20 @@ target_include_directories(quixote_interchange PRIVATE src third_party/nanoarrow
 target_compile_definitions(quixote_interchange PRIVATE NANOARROW_DLL=)
 target_link_libraries(quixote_interchange PUBLIC Quixote::core)
 
+# CSV reading and writing need nothing beyond the core, so they are always built.
+add_library(quixote_csv STATIC src/csv/tokenizer.cc)
+add_library(Quixote::csv ALIAS quixote_csv)
+set_target_properties(quixote_csv PROPERTIES EXPORT_NAME csv)
+target_include_directories(quixote_csv PRIVATE src)
+target_link_libraries(quixote_csv PUBLIC Quixote::core)
+if(BUILD_TESTING)
+  add_executable(csv_tokenizer_test tests/native/csv_tokenizer_test.cc)
+  target_include_directories(csv_tokenizer_test PRIVATE src tests/support)
+  target_link_libraries(csv_tokenizer_test PRIVATE Quixote::csv)
+  add_test(NAME csv_tokenizer COMMAND csv_tokenizer_test)
+  set_tests_properties(csv_tokenizer PROPERTIES LABELS csv TIMEOUT 60)
+endif()
+
 install(TARGETS quixote_core quixote_thread_pool quixote_interchange EXPORT QuixoteTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development)
 install(DIRECTORY include/quixote DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
