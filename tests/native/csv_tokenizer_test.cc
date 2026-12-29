@@ -76,7 +76,10 @@ void CheckChunked(std::string_view text, const std::vector<uint64_t>& cuts, cons
   const bool same = fault.problem == expected.problem &&
                     (fault.problem == Problem::kNone
                          ? resolver.rows() == whole.result.rows && out.rows == whole.rows && rows_in_order
-                         : fault.offset == expected.offset && fault.row == expected.row && fault.fields == expected.fields);
+                         : fault.offset == expected.offset && fault.row == expected.row && fault.fields == expected.fields &&
+                               (fault.problem != Problem::kLineTooLong ||
+                                QuoteOpenAtLimit(bytes, fault.offset, dialect) ==
+                                    (whole.result.open_quote_here ? std::optional(whole.result.open_quote) : std::nullopt)));
   if (!same) {
     std::string shown;
     for (char ch : text) shown += ch == '\n' ? std::string("\\n") : ch == '\r' ? std::string("\\r") : std::string(1, ch);
@@ -194,7 +197,7 @@ int main() {
     CHECK(parsed.result.fault.offset == 2);
     CHECK(parsed.result.open_quote_here && parsed.result.open_quote == 2);
     for (uint64_t limit : {1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 20})
-      for (std::string_view text : {"a\n\"open\nmore\n", "a,b\n1,\"x\ny\nz\"\n2,3\n", "a\n\"\n\n\n\n\"", "x\r\"a\rb\"\r\"c\"d\r"})
+      for (std::string_view text : {"\"a\nb\",\"c\nd", "\"a\nb\",c\nd\n", "a\n\"open\nmore\n", "a,b\n1,\"x\ny\nz\"\n2,3\n", "a\n\"\n\n\n\n\"", "x\r\"a\rb\"\r\"c\"d\r"})
         CheckEveryCut(text, {.max_line_size = limit});
   }
 
@@ -205,6 +208,10 @@ int main() {
     CHECK(parsed.result.fault.offset == 4);
     CheckEveryCut("a\n1\n\"open\nmore\n");
     CheckEveryCut("a,b\n1,\"x\ny\n");
+    // The row closes its first quoted field and opens another without ending: the error names the second quote.
+    CheckEveryCut("\"a\nb\",\"c\nd");
+    CheckChunked("\"a\nb\",\"c\nd", {3, 9}, {});
+    CHECK(Parse("\"a\nb\",\"c\nd").result.fault.offset == 6);
   }
 
   // A row that runs past the end of a run and ends in \r\n: the next row starts after the \n.

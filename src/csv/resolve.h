@@ -6,7 +6,9 @@
 // a row that goes on into later chunks is measured and counted here, once it ends.
 
 #include "csv/tokenizer.h"
+#include <algorithm>
 #include <limits>
+#include <optional>
 
 namespace quixote::detail::csv {
 
@@ -72,8 +74,9 @@ class Resolver {
     if (run.end == Start::kQuoted && (state_ == Start::kRow || run.row_ended)) {
       open_start_ = run.tail_start;
       open_fields_ = run.tail_fields;
-      open_quote_ = run.open_quote;
     }
+    // A row open since an earlier chunk may close its quoted field and open another one here.
+    if (run.end == Start::kQuoted && run.open_quote_here) open_quote_ = run.open_quote;
     state_ = run.end;
     return chunk;
   }
@@ -97,5 +100,17 @@ class Resolver {
   uint64_t open_quote_ = 0;
   Fault fault_;
 };
+
+// The quote that is open when a row that starts at `row_start` gets more than max_line_size bytes, if one is: for the
+// message of kLineTooLong. Runs the machine over that row once more, which only an error does.
+inline std::optional<uint64_t> QuoteOpenAtLimit(std::span<const char> bytes, uint64_t row_start, const Dialect& dialect) {
+  const uint64_t at = std::min<uint64_t>(bytes.size(), row_start + dialect.max_line_size + 1);
+  Dialect unlimited = dialect;
+  unlimited.max_line_size = std::numeric_limits<uint64_t>::max();
+  CountOnly none;
+  const auto run = Run(bytes.first(at), row_start, at, Start::kRow, unlimited, none);
+  if (run.end == Start::kQuoted && run.open_quote_here && run.tail_fields) return run.open_quote;
+  return std::nullopt;
+}
 
 }  // namespace quixote::detail::csv
