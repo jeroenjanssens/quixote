@@ -419,11 +419,13 @@ tokenized. NUL bytes are kept.
 The CSV scan is a `ScanPlan`. A batch's ordinal is its first row's number, so
 a query that keeps file order, such as `LIMIT 10` without `ORDER BY`, gets the
 first rows of the file. A context converts only the columns that the query
-uses. A filtered scan converts the filter's columns first and the others only
-for rows that pass: `Hydrate` parses the selected rows and leaves the others
-NULL. A value that does not fit in a selected row is an error in file order
-as any other; the rows after it in the same batch go out meanwhile, to a query
-that then fails. With `end_row`, the scan claims no chunk that starts at or
+uses. A filtered scan converts the filter's columns first, evaluates the
+predicates itself, and converts the other columns only for the rows that pass;
+the others stay NULL and are never parsed. A value that does not fit in a row
+that passes ends the batch before that row, so no row with a wrong value goes
+out, and the error follows the rows before it in file order. Where the
+pipeline leaves the predicates to itself, as with runtime filters, the scan
+converts every column of every row. With `end_row`, the scan claims no chunk that starts at or
 after it and converts no row from there, and `NextOrdinal` reports the next
 row so the pipeline rests a context that is past it.
 

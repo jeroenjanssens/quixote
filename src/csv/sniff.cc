@@ -249,7 +249,6 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
     Dialect header = reading;
     header.max_line_size = options.max_line_size;
     header.strict = options.strict_mode;
-    header.columns = 0;
     CountOnly none;
     const auto run = Run(body, 0, body.size(), Start::kRow, header, none, false, whole, 1);
     const std::string line = std::to_string(LineAt(sample, run.fault.offset + start));

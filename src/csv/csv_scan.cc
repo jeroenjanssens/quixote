@@ -4,6 +4,7 @@
 #include "csv/text.h"
 #include "csv/values.h"
 #include "file_error.h"
+#include "kernels.h"
 #include "memory.h"
 #include "runtime.h"
 #include "scan.h"
@@ -156,9 +157,8 @@ class State final : public ScanState {
     return std::nullopt;
   }
 
-  ScanResult Next(QueryState& query, size_t index, uint64_t max_rows, ScanWork&) override {
+  ScanResult Next(QueryState& query, size_t index, uint64_t max_rows, ScanWork& work) override {
     auto& c = contexts_[index];
-    c.pending_outputs = false;
     if (c.reading) {
       c.reading = false;
       if (c.claimed != kNone) chunks_[c.claimed].bytes = std::move(c.read_buffer).Freeze().Slice(c.read_skip, c.read_size);
@@ -173,7 +173,7 @@ class State final : public ScanState {
     for (;;) {
       if (Throwable()) Throw();
       if (c.holding != kNone) {
-        if (auto result = Convert(query, index, max_rows)) return *result;
+        if (auto result = Convert(query, index, max_rows, work)) return *result;
         if (c.reading) return {ScanStatus::Waiting, {}, 0, 0};  // reads a row that goes on past the chunk
         if (c.holding != kNone) break;                          // waits for that row to be verified
         continue;
@@ -191,16 +191,13 @@ class State final : public ScanState {
     return {ScanStatus::Waiting, {}, 0, 0};
   }
 
-  std::optional<std::span<const Column>> BorrowOutput(size_t index, uint32_t rows) override {
-    auto& c = contexts_[index];
-    if (c.pending_outputs) ConvertOutputs(c, rows, {}, true);
-    return std::span<const Column>(c.outputs);
+  std::optional<std::span<const Column>> BorrowOutput(size_t index, uint32_t) override {
+    return std::span<const Column>(contexts_[index].outputs);
   }
-  ScanOutput Hydrate(size_t index, uint32_t rows, std::span<const uint32_t> selection) override {
-    auto& c = contexts_[index];
-    if (c.pending_outputs) ConvertOutputs(c, rows, selection, false);
-    // Full columns: the rows that the filter dropped are NULL and were never parsed.
-    return {std::span<const Column>(c.outputs), false};
+  // Full columns. Of a batch that the scan selected itself, the rows that the filter dropped are NULL and were never
+  // parsed.
+  ScanOutput Hydrate(size_t index, uint32_t, std::span<const uint32_t>) override {
+    return {std::span<const Column>(contexts_[index].outputs), false};
   }
 
  private:
@@ -226,7 +223,6 @@ class State final : public ScanState {
     std::span<const char> batch_bytes;
     uint64_t batch_rows = 0, batch_first_row = 0;
     uint64_t batch_line_base = kNone;  // the line at batch_bytes[0], or kNone for the chunk's own bytes
-    bool pending_outputs = false;      // a filtered batch, whose outputs Hydrate converts
     std::string scratch;
     std::vector<Column> columns;  // by slot of wanted_
     std::vector<Column> filters, outputs;
@@ -450,11 +446,12 @@ class State final : public ScanState {
   bool Throwable() const {
     const uint64_t row = error_row_.load(std::memory_order_acquire);
     if (row == kNone) return false;
+    // The row count first: seeing a new one guarantees seeing the front that was stored before it.
+    const uint64_t resolved_rows = rows_resolved_.load(std::memory_order_acquire);
     const uint64_t converted = converted_.load(std::memory_order_acquire);
     const uint64_t resolved = resolved_.load(std::memory_order_acquire);
     // The rows before the first one that starts in the frontier chunk, or before every resolved row, are converted.
-    const uint64_t rows =
-        converted < resolved ? chunks_[converted].start.row : rows_resolved_.load(std::memory_order_acquire);
+    const uint64_t rows = converted < resolved ? chunks_[converted].start.row : resolved_rows;
     return row <= rows;
   }
 
@@ -543,7 +540,7 @@ class State final : public ScanState {
 
   // Converts the next batch of the chunk it holds. Nothing when the chunk is finished (and given back), when it waits
   // for its last row to be verified, or when it reads that row.
-  std::optional<ScanResult> Convert(QueryState& query, size_t index, uint64_t max_rows) {
+  std::optional<ScanResult> Convert(QueryState& query, size_t index, uint64_t max_rows, ScanWork& work) {
     auto& c = contexts_[index];
     auto& chunk = chunks_[c.holding];
     const uint64_t length = chunk.end - chunk.begin;
@@ -597,11 +594,11 @@ class State final : public ScanState {
         query.StartIO(index, [this, &c, row_start] { ReadTail(c, row_start); });
         return std::nullopt;
       }
-      return ConvertTail(query, c, *tail);
+      return ConvertTail(query, c, *tail, work);
     }
     const bool last = chunk.end == plan_->size;
     std::span<const char> bytes(chunk.data(), length);
-    return ConvertRows(query, c, bytes, c.at, length, last, limit, first_row, kNone, max_rows);
+    return ConvertRows(query, c, bytes, c.at, length, last, limit, first_row, kNone, max_rows, work);
   }
 
   // On an I/O thread: the bytes of the row that starts at row_start, to its end and a little more.
@@ -627,7 +624,7 @@ class State final : public ScanState {
     }
   }
 
-  std::optional<ScanResult> ConvertTail(QueryState& query, Context& c, uint64_t row) {
+  std::optional<ScanResult> ConvertTail(QueryState& query, Context& c, uint64_t row, ScanWork& work) {
     auto& chunk = chunks_[c.holding];
     const uint64_t row_start = chunk.chosen().tail_start;
     c.tail_done = true;
@@ -635,14 +632,14 @@ class State final : public ScanState {
     std::span<const char> bytes(reinterpret_cast<const char*>(c.tail.data()), c.tail.size());
     // Lines before the row: those of the chunk up to it.
     const uint64_t line_base = chunk.first_line + chunk.tail_lines[chunk.start.start == Start::kQuoted];
-    return ConvertRows(query, c, bytes, 0, 1, eof, 1, row, line_base, 1);
+    return ConvertRows(query, c, bytes, 0, 1, eof, 1, row, line_base, 1, work);
   }
 
   // Tokenizes up to `limit` rows of bytes[at, end) and converts them. `line_base` is the number of the line at
   // bytes[0], or kNone for the chunk's own bytes.
   std::optional<ScanResult> ConvertRows(QueryState& query, Context& c, std::span<const char> bytes, uint64_t at,
                                         uint64_t end, bool eof, uint64_t limit, uint64_t first_row, uint64_t line_base,
-                                        uint64_t max_rows);
+                                        uint64_t max_rows, ScanWork& work);
 
   uint64_t LineAt(const Context& c, uint64_t offset) const {
     if (c.batch_line_base != kNone) return c.batch_line_base + CountLines(c.batch_bytes.data(), offset);
@@ -654,8 +651,6 @@ class State final : public ScanState {
   // not fit, or the number of rows, with the error in `error`.
   uint64_t Fill(Context& c, size_t slot, std::span<const uint8_t> selected, std::string& error);
 
-  // The outputs of a filtered batch, which only the rows that pass need: those of `selection`, or all.
-  void ConvertOutputs(Context& c, uint32_t rows, std::span<const uint32_t> selection, bool all);
 
   const std::shared_ptr<const Planned> plan_;
   const std::shared_ptr<QueryBudget> budget_;
@@ -721,7 +716,7 @@ struct Collect {
 
 std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std::span<const char> bytes, uint64_t at,
                                              uint64_t end, bool eof, uint64_t limit, uint64_t first_row,
-                                             uint64_t line_base, uint64_t max_rows) {
+                                             uint64_t line_base, uint64_t max_rows, ScanWork& work) {
   const auto& plan = *plan_;
   const size_t wanted = wanted_.size();
   c.fields.clear();
@@ -755,16 +750,44 @@ std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std:
   c.batch_rows = rows;
   c.batch_first_row = first_row;
   c.columns.resize(wanted);
-  // A filtered batch converts its filters now and its outputs for the rows that pass, in Hydrate.
-  const size_t now = filtering_ ? filter_slots_ : wanted;
+  // The filters first. Then, if the scan can evaluate the predicates itself, the outputs only of the rows that pass,
+  // so that a bad value in a row that the filter drops is no error; otherwise every output.
   std::string error;
-  for (size_t slot = 0; slot < now && rows; ++slot) {
-    c.batch_rows = rows;
-    const uint64_t good = Fill(c, slot, {}, error);
-    if (good < rows) {
-      RecordError(first_row + good, error);
-      rows = good;
+  auto fill = [&](size_t from, size_t to) {
+    for (size_t slot = from; slot < to && rows; ++slot) {
+      c.batch_rows = rows;
+      const uint64_t good = Fill(c, slot, {}, error);
+      if (good < rows) {
+        RecordError(first_row + good, error);
+        rows = good;
+      }
     }
+  };
+  const bool selects = filtering_ && work.filter_plan && work.scratch && work.selection && work.runtime_filters.empty();
+  fill(0, selects ? filter_slots_ : wanted);
+  c.batch_rows = rows;
+  std::optional<std::span<const uint32_t>> selection;
+  if (selects && rows) {
+    c.filters.clear();
+    for (size_t column : filters_) c.filters.push_back(c.columns[slot_of_[column]]);
+    auto selected = SelectRows(*work.scratch, *work.filter_plan, c.filters, 0, rows, *work.selection,
+                               work.filter_profile);
+    work.tested_rows = rows;
+    c.selected.assign(rows, 0);
+    for (uint32_t r : selected) c.selected[r] = 1;
+    uint64_t first_bad = rows;
+    for (size_t slot = filter_slots_; slot < wanted; ++slot) {
+      const uint64_t good = Fill(c, slot, c.selected, error);
+      if (good < first_bad) {
+        first_bad = good;
+        RecordError(first_row + good, error);
+      }
+    }
+    // A bad value in a row that passes: the batch ends before it, and the error follows the rows before it.
+    rows = first_bad;
+    size_t kept = 0;
+    while (kept < selected.size() && selected[kept] < rows) ++kept;
+    selection = selected.first(kept);
   }
   c.batch_rows = rows;
   if (rows < c.row_fields.size()) {
@@ -778,44 +801,17 @@ std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std:
       return std::nullopt;
     }
     // Only the start of a row that goes on past the chunk, or lines without rows: the run moved on, so go on too.
-    return Convert(query, static_cast<size_t>(&c - contexts_.data()), max_rows);
+    return Convert(query, static_cast<size_t>(&c - contexts_.data()), max_rows, work);
   }
   c.rows_done += rows;
   c.filters.clear();
   c.outputs.clear();
-  if (filtering_) {
-    for (size_t column : filters_) c.filters.push_back(c.columns[slot_of_[column]]);
-    c.pending_outputs = true;
-    return ScanResult{ScanStatus::Ready, std::span<const Column>(c.filters), rows, first_row};
-  }
+  for (size_t column : filters_) c.filters.push_back(c.columns[slot_of_[column]]);
   for (size_t column : outputs_) c.outputs.push_back(c.columns[slot_of_[column]]);
-  return ScanResult{ScanStatus::Ready, std::span<const Column>(c.outputs), rows, first_row};
-}
-
-void State::ConvertOutputs(Context& c, uint32_t rows, std::span<const uint32_t> selection, bool all) {
-  c.pending_outputs = false;
-  const uint64_t batch = std::min<uint64_t>(rows, c.batch_rows);
-  c.selected.assign(batch, all ? 1 : 0);
-  for (uint32_t r : selection)
-    if (r < batch) c.selected[r] = 1;
-  std::string error;
-  uint64_t first_bad = batch;
-  for (size_t slot = filter_slots_; slot < wanted_.size(); ++slot) {
-    const uint64_t good = Fill(c, slot, c.selected, error);
-    if (good < first_bad) {
-      first_bad = good;
-      RecordError(c.batch_first_row + good, error);
-    }
-  }
-  if (first_bad < batch) {
-    // The error ends what this chunk delivers. It is raised once the rows before it are converted; the rows of this
-    // batch after it go out with NULLs meanwhile, to a query that then fails.
-    auto& chunk = chunks_[c.holding];
-    c.at = chunk.end - chunk.begin;
-    c.tail_done = true;
-  }
-  c.outputs.clear();
-  for (size_t column : outputs_) c.outputs.push_back(c.columns[slot_of_[column]]);
+  ScanResult result{ScanStatus::Ready, filtering_ ? std::span<const Column>(c.filters) : std::span<const Column>(c.outputs),
+                    rows, first_row};
+  result.selection = selection;
+  return result;
 }
 
 uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected, std::string& error) {

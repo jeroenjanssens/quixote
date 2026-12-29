@@ -182,6 +182,9 @@ std::shared_ptr<CsvInput> CsvInput::Open(const std::string& path) {
   }
   // A pipe or a console: read it whole, from the handle that is open, since opening a named pipe again would take
   // another instance of it. A pipe ignores the offset.
+  // A pipe ends only when it breaks: a read of no bytes is a writer's empty write. A console or another device ends
+  // with a read of no bytes.
+  const bool pipe = GetFileType(file.value) == FILE_TYPE_PIPE;
   std::string text;
   std::vector<char> buffer(1 << 16);
   for (;;) {
@@ -191,7 +194,7 @@ std::shared_ptr<CsvInput> CsvInput::Open(const std::string& path) {
       if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) break;
       Fail(path, error);
     }
-    if (got == 0) break;
+    if (got == 0 && !pipe) break;
     text.append(buffer.data(), got);
   }
   return std::make_shared<TextInput>(std::move(text), path);

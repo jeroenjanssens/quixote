@@ -292,6 +292,13 @@ int main(int argc, char** argv) {
       const auto all =
           RunQuery(CsvInput::FromText(csv, "test.csv"), bigint, chunk, 4, {}, Col("a").Greater(Lit(int64_t{0})));
       CHECK(Contains(all.error, "line 2, column b: 'oops' is not a BIGINT"));
+      // With a limit that the bad row would meet, the answer is the error, never a row with NULL in its place.
+      for (size_t threads : {1, 4}) {
+        const auto first =
+            RunQuery(CsvInput::FromText(csv, "test.csv"), bigint, chunk, threads, 1, Col("a").Greater(Lit(int64_t{0})));
+        CHECK(first.rows.empty());
+        CHECK(Contains(first.error, "line 2, column b: 'oops' is not a BIGINT"));
+      }
     }
   }
 

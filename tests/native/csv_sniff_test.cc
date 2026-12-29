@@ -84,6 +84,9 @@ int main(int argc, char** argv) {
     CHECK(text("\"a\"b,c\n1,2\n", {.strict_mode = false}).names[0] == "ab");
     CHECK(text("\"a\"\"b\",c\n1,2\n").names[0] == "a\"b");
     CHECK(Contains(error("sep=;\n\"id;name\n1;a\n"), "quote on line 2"));
+    // In a file of one column a blank first line is the header, and the rows start after it.
+    const auto blank = text("\nfoo\nbar\n");
+    CHECK(blank.header && blank.names[0] == "column0" && blank.rows_start == 1 && blank.first_line == 2);
     CHECK(Contains(error("\xef\xbb\xbf\"id,name\n1,a\n"), "quote on line 1"));
   }
 
