@@ -1,0 +1,58 @@
+# An empty field is NULL, and so is a quoted empty one, as in DuckDB.
+
+query
+SELECT id, name, score FROM 'tests/fixtures/csv/empty_fields.csv' ORDER BY id
+----
+id int64  name utf8  score float64
+1         NULL       NULL
+2         NULL       NULL
+3         x          1.5
+
+query
+SELECT id, name, score FROM read_csv('tests/fixtures/csv/empty_fields.csv', allow_quoted_nulls = false) ORDER BY id
+----
+id int64  name utf8  score float64
+1         NULL       NULL
+2         ""         NULL
+3         x          1.5
+
+# In a typed column NA, N/A, NULL, null and None are NULL. In a text column they are text. DuckDB has no such list.
+skipif duckdb
+query
+SELECT id, score, word FROM 'tests/fixtures/csv/na_tokens.csv' ORDER BY id
+----
+id int64  score float64  word utf8
+1         NULL           NA
+2         NULL           N/A
+3         NULL           "NULL"
+4         NULL           null
+5         NULL           None
+6         2.5            text
+
+# Without the list, the score column is text.
+query
+SELECT id, score FROM read_csv('tests/fixtures/csv/na_tokens.csv', nullstr = '') ORDER BY id
+----
+id int64  score utf8
+1         NA
+2         N/A
+3         "NULL"
+4         null
+5         None
+6         2.5
+
+# A typed column reads spaces around a value. Text keeps them. DuckDB reads " 2.5 " as text.
+skipif duckdb
+query
+SELECT id, score, day, name FROM 'tests/fixtures/csv/spaces.csv' ORDER BY id
+----
+id int64  score float64  day date32    name utf8
+1         2.5            2024-01-02  " ada "
+2         3.0            2024-01-03  alan
+
+query
+SELECT id, length(name) AS n, name = 'a' || chr(0) || 'b' AS nul FROM 'tests/fixtures/csv/nul_bytes.csv' ORDER BY id
+----
+id int64  n int64  nul boolean
+1         3        true
+2         1        false

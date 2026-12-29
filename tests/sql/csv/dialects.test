@@ -1,0 +1,67 @@
+# The sniffer finds the delimiter, the escape, a byte order mark and an Excel sep= line. An option always wins.
+
+foreach file semicolon.csv tab.tsv pipe.csv sep_line.csv
+
+query
+SELECT id, name, score FROM 'tests/fixtures/csv/${file}' ORDER BY id
+----
+id int64  name utf8      score float64
+1         ada lovelace   12.5
+2         alan turing    7.0
+3         grace hopper   -0.25
+
+endloop
+
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/semicolon.csv', delim = ';') ORDER BY id
+----
+id int64  name utf8
+1         ada lovelace
+2         alan turing
+3         grace hopper
+
+# With the wrong delimiter each row is one field.
+query
+SELECT count(*) AS n, min(length("id;name;score;day;flag")) > 20 AS whole FROM read_csv('tests/fixtures/csv/semicolon.csv', delim = ',')
+----
+n int64  whole boolean
+3        true
+
+# A backslash escape is found when the file has \" in quotes and no "".
+query
+SELECT id, name FROM 'tests/fixtures/csv/backslash_escape.csv' ORDER BY id
+----
+id int64  name utf8
+1         "say ""hi"""
+2         back\slash
+
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/backslash_escape.csv', escape = '\') ORDER BY id
+----
+id int64  name utf8
+1         "say ""hi"""
+2         back\slash
+
+# Comments are off by default, so the comment line is the header.
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/comment.csv', comment = '#') ORDER BY id
+----
+id int64  name utf8
+1         ada lovelace
+2         alan turing
+3         grace hopper
+
+query
+SELECT count(*) AS n FROM read_csv('tests/fixtures/csv/plain.csv', header = false)
+----
+n int64
+4
+
+query
+SELECT column1 FROM read_csv('tests/fixtures/csv/plain.csv', header = false) ORDER BY column1
+----
+column1 utf8
+ada lovelace
+alan turing
+grace hopper
+name

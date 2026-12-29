@@ -1,0 +1,75 @@
+# The quirks of csv-cli-bench's messy check. Each file has the same three rows as plain.csv, with one quirk.
+
+query
+SELECT * FROM 'tests/fixtures/csv/plain.csv' ORDER BY id
+----
+id int64  name utf8      score float64  day date32    flag boolean
+1         ada lovelace   12.5           2024-01-02  true
+2         alan turing    7.0            2023-12-31  false
+3         grace hopper   -0.25          2000-02-29  true
+
+foreach file plain crlf bom all_quoted no_final_newline lone_cr blank_lines
+
+query
+SELECT id, name, score, day, flag FROM 'tests/fixtures/csv/${file}.csv' ORDER BY id
+----
+id int64  name utf8      score float64  day date32    flag boolean
+1         ada lovelace   12.5           2024-01-02  true
+2         alan turing    7.0            2023-12-31  false
+3         grace hopper   -0.25          2000-02-29  true
+
+endloop
+
+# A file whose rows end in \r\n, \n and \r in turn. DuckDB cannot sniff it.
+skipif duckdb
+query
+SELECT id, name, score, day, flag FROM 'tests/fixtures/csv/mixed_endings.csv' ORDER BY id
+----
+id int64  name utf8      score float64  day date32    flag boolean
+1         ada lovelace   12.5           2024-01-02  true
+2         alan turing    7.0            2023-12-31  false
+3         grace hopper   -0.25          2000-02-29  true
+
+query
+SELECT id, name FROM 'tests/fixtures/csv/quoted_delimiter.csv' ORDER BY id
+----
+id int64  name utf8
+1         lovelace, ada
+2         alan turing
+3         grace hopper
+
+# A quoted line break is part of the value, \n and \r\n alike.
+query
+SELECT id, name = 'ada' || chr(10) || 'lovelace' OR name = 'alan' || chr(13) || chr(10) || 'turing' AS broken, score FROM 'tests/fixtures/csv/embedded_newline.csv' ORDER BY id
+----
+id int64  broken boolean  score float64
+1         true            12.5
+2         true            7.0
+3         false           -0.25
+
+query
+SELECT id, name FROM 'tests/fixtures/csv/escaped_quote.csv' ORDER BY id
+----
+id int64  name utf8
+1         "ada ""the countess"" lovelace"
+2         alan turing
+3         grace hopper
+
+query
+SELECT id, name, length(name) AS n FROM 'tests/fixtures/csv/utf8.csv' ORDER BY id
+----
+id int64  name utf8               n int64
+1         ädä lovelace 日本 🦆  17
+2         alan turing         11
+3         grace hopper        12
+
+# The count of every file is that of its rows, whatever its quirk.
+foreach file plain quoted_delimiter embedded_newline escaped_quote crlf utf8 bom all_quoted no_final_newline
+
+query
+SELECT count(*) AS n FROM 'tests/fixtures/csv/${file}.csv'
+----
+n int64
+3
+
+endloop
