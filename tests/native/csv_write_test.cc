@@ -126,6 +126,35 @@ int main() {
     CHECK(Contents(out) == want);
   }
 
+  // A slice is bounded by the text of its own rows. Short rows after long ones, and long ones after short ones, fit
+  // in little memory, and a few long values do not make the writes after them small.
+  {
+    // Rows of 100 KB from the first one on, then short rows, then long ones again.
+    const std::string sql =
+        "SELECT range AS i, CASE WHEN range < 20 OR range >= 200000 THEN repeat('x', 100000) ELSE 'y' END AS s "
+        "FROM range(200020)";
+    std::string want = "i,s\n";
+    for (int64_t i = 0; i < 200020; ++i)
+      want += std::to_string(i) + "," + ((i < 20 || i >= 200000) ? std::string(100000, 'x') : "y") + "\n";
+    for (int run = 0; run < 3; ++run) {
+      ExecutionOptions execution;
+      execution.memory_limit = uint64_t{16} << 20;
+      auto file = std::make_shared<Recorder>();
+      WriteCsv(session.Sql(sql), file, {}, execution);
+      CHECK(file->text == want && file->finished == 1);
+      // About 4 MB of text and 2 MB of short rows. Slices of up to 256 KiB would take about 24 writes; the long
+      // values make some smaller, but the short rows after them are not written one or a few at a time.
+      CHECK(file->writes < 400);
+    }
+  }
+
+  // BLOBs are written as a cast to text writes them, and quoted where they hold the delimiter.
+  {
+    auto file = std::make_shared<Recorder>();
+    WriteCsv(session.Sql("SELECT '\\xFF\\x00'::BLOB AS b, 'a b'::BLOB AS c, ''::BLOB AS d"), file, {.delim = ' '});
+    CHECK(file->text == "b c d\n\\xFF\\x00 \"a b\" \"\"\n");
+  }
+
   // A LIMIT stops the query, and the file has the rows that it keeps.
   {
     WriteCsv(session.Sql("SELECT range AS i FROM range(100000000) LIMIT 3"), out.string(), {.overwrite = true});

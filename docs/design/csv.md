@@ -448,17 +448,23 @@ order as they come. A context takes the next slice under the writer's lock, whic
 numbers it, and formats it outside of the lock. No context does per-row work
 while it holds a lock.
 
-A slice has about 256 KiB of text, or a sixteenth of the query's memory if that
-is less, so that a large batch never needs all of its text at once. The text
-that is formatted and not yet written, and the slices being formatted, stay
-within a quarter of the query's memory; one slice is always taken when nothing
-waits to be written, so a write goes on with any memory that holds one. Until a
-row has been formatted its length is unknown, so the first slice has 1,024 rows
-and is formatted alone.
+A slice has at most about 256 KiB of text, or a sixteenth of the query's memory
+if that is less, so that a large batch never needs all of its text at once. Its
+rows are found from the most bytes they can take: a fixed width for each value
+of a number, date or boolean, and twice the bytes of a text (four times those of
+a BLOB), which the offsets of the batch give for any range of rows. A binary
+search over those finds the end of a slice without a look at each row, and a
+long value makes only its own slice small. The text that is formatted and not
+yet written, and the bounds of the slices being formatted, stay within a quarter
+of the query's memory; one slice, of at least one row, is always taken when
+nothing waits to be written, so a write goes on with any memory that holds one.
 
 - The header is written first, also when the result has no rows.
 - Text is quoted when it holds the delimiter, a quote, `\r` or `\n`, or starts
   or ends with a space. A quote in quoted text is doubled.
+- With a delimiter that a number, a date or a boolean can hold, such as a space,
+  `.`, `-`, `:` or a letter, such a value is quoted where it holds it. With `,`,
+  `;`, `|` or a tab no value but text is ever looked at.
 - NULL is an empty field. An empty text is `""`. In a one-column result a NULL
   is an empty line.
 - `DOUBLE` and `REAL` use the shortest digits that read back as the same value,
