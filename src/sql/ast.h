@@ -556,6 +556,14 @@ struct BoundParam {
 // tables, or the session catalog (used by Python caller-scope lookup).
 using TableResolver = std::function<std::optional<Query>(std::string_view)>;
 
+// Whether a statement is a query whose rows its caller reads, and so can be planned with PlanStatement and streamed. Every
+// other statement runs with ExecuteStatement; EXPLAIN ANALYZE then gives its table.
+inline bool ProducesRows(const StatementAst& stmt) {
+  return std::holds_alternative<QueryAst>(stmt.body) || std::holds_alternative<ShowTablesAst>(stmt.body) ||
+         std::holds_alternative<DescribeAst>(stmt.body) ||
+         (std::holds_alternative<ExplainAst>(stmt.body) && !std::get<ExplainAst>(stmt.body).analyze);
+}
+
 Query PlanStatement(const Session& session, const StatementAst& stmt,
                     const std::map<std::string, Query>& tables,
                     const std::vector<BoundParam>& params = {},

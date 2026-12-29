@@ -968,12 +968,7 @@ void ReferencedBytes::Add(const ArrowArrayView& view, const ArrowArray& array) {
   if (view.dictionary && array.dictionary) Add(*view.dictionary, *array.dictionary);
 }
 
-bool ProducesRows(const sql::StatementAst& stmt) {
-  return std::holds_alternative<sql::QueryAst>(stmt.body) ||
-         std::holds_alternative<sql::ShowTablesAst>(stmt.body) ||
-         std::holds_alternative<sql::DescribeAst>(stmt.body) ||
-         (std::holds_alternative<sql::ExplainAst>(stmt.body) && !std::get<sql::ExplainAst>(stmt.body).analyze);
-}
+using sql::ProducesRows;
 
 // --------------------------------------------------------------------------
 // Ingest
