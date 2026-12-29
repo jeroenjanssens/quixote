@@ -141,6 +141,9 @@ class State final : public ScanState {
     const auto& c = contexts_[index];
     if (c.reading) return false;
     if (c.holding != kNone && !TailBlocked(c)) return false;
+    // One whose last row waits rests only once it counts among the waiters, which lets a context claim the chunk that
+    // the row needs. A count can reach the end of its chunk without Next having seen that.
+    if (c.holding != kNone && !c.waiting_tail) return false;
     if (c.claimed != kNone) return false;
     // Only a context that holds no chunk takes one. One whose last row waits rests even if the next chunk is ready.
     if ((c.holding == kNone && CanTake()) || CanClaim(claimed_.load(std::memory_order_acquire))) return false;

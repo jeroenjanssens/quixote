@@ -109,8 +109,9 @@ Answer RunQuery(std::shared_ptr<CsvInput> input, const CsvOptions& options, uint
 
 bool Contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
 
+// With `stream`, the rows come from a stream, whose caller may stop early, and a count counts the rows of a constant.
 Answer Read(const std::string& text, const CsvOptions& options, uint64_t chunk, size_t threads,
-            std::optional<uint64_t> limit = {}, bool count = false) {
+            std::optional<uint64_t> limit = {}, bool count = false, bool stream = false) {
   if (std::getenv("CSV_SCAN_TRACE"))
     std::cerr << "read chunk " << chunk << " threads " << threads << " limit " << (limit ? *limit : -1) << " count "
               << count << " of " << text.size() << " bytes\n";
@@ -120,6 +121,13 @@ Answer Read(const std::string& text, const CsvOptions& options, uint64_t chunk, 
     answer.schema = scan->schema();
     Session session(MakeTestRuntime({threads, 1, uint64_t{1} << 30}), uint64_t{512} << 20);
     auto query = QueryAccess::Make(session, std::make_shared<Input>(scan));
+    if (count && stream) {
+      auto rows = query.Select({Lit(int64_t{1}).Alias("one")}).Stream();
+      uint64_t n = 0;
+      while (auto batch = rows.Next()) n += batch->num_rows();
+      answer.rows = {std::to_string(n)};
+      return answer;
+    }
     if (count) {
       const auto table = query.GroupBy({}, {CountRows().Alias("n")}).Select({Col("n").Cast(Type::Utf8)}).Collect();
       answer.rows = Text(table);
@@ -129,7 +137,14 @@ Answer Read(const std::string& text, const CsvOptions& options, uint64_t chunk, 
     for (const auto& field : scan->schema().fields) cast.push_back(Col(field.name).Cast(Type::Utf8).Alias(field.name));
     query = query.Select(cast);
     if (limit) query = query.Limit(*limit);
-    answer.rows = Text(query.Collect());
+    if (stream) {
+      std::vector<Batch> batches;
+      auto rows = query.Stream();
+      while (auto batch = rows.Next()) batches.push_back(std::move(*batch));
+      answer.rows = Text(Table::FromBatches(query.schema(), std::move(batches)));
+    } else {
+      answer.rows = Text(query.Collect());
+    }
   } catch (const EngineError& error) {
     answer.error = error.what();
   }
@@ -164,6 +179,9 @@ void EverywhereSame(const std::string& text, const CsvOptions& options, const st
                                                           std::to_string(threads));
       // count(*) converts no column, so it meets only structural errors (docs/design/csv.md).
       Same(Read(text, options, chunk, threads, {}, true), want_count, what + " count chunk " + std::to_string(chunk));
+      // A stream, whose caller may stop early, is served a little at a time.
+      Same(Read(text, options, chunk, threads, {}, false, true), want, what + " stream chunk " + std::to_string(chunk));
+      Same(Read(text, options, chunk, threads, {}, true, true), want_count, what + " streamed count chunk " + std::to_string(chunk));
     }
     for (uint64_t limit : {0, 1, 2, 5}) {
       // The rows before the limit, and no error from a row past it.
@@ -242,6 +260,24 @@ int main(int argc, char** argv) {
     if (std::getenv("CSV_SCAN_TRACE")) std::cerr << name << "\n";
     if (const char* only = std::getenv("CSV_SCAN_ONLY"); only && name != only) continue;
     EverywhereSame(Bytes(name), {}, name);
+  }
+
+  // A stream of a constant converts no column: it counts rows. A row that goes on through later chunks still arrives,
+  // also for a caller who may stop early, which a scan serves a little at a time.
+  {
+    std::string text = "a,b\n1,x\n2,\"";
+    for (int i = 0; i < 40; ++i) text += "line " + std::to_string(i) + "\n";
+    text += "\"\n3,y\n4,\"" + std::string(300, 'z') + "\n\"\n5,w\n";
+    for (const uint64_t chunk : {16, 32, 64}) {
+      for (const size_t threads : {1, 4}) {
+        auto scan = MakeCsvScan(CsvInput::FromText(text, "test.csv"), {}, {.chunk_bytes = chunk});
+        Session session(MakeTestRuntime({threads, 1, uint64_t{1} << 30}), uint64_t{512} << 20);
+        auto stream = QueryAccess::Make(session, std::make_shared<Input>(scan)).Select({Lit(int64_t{1}).Alias("one")}).Stream();
+        uint64_t rows = 0;
+        while (auto batch = stream.Next()) rows += batch->num_rows();
+        CHECK(rows == 5);
+      }
+    }
   }
 
   // Errors name the line, in file order, for every chunk size.

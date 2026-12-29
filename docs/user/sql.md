@@ -109,13 +109,14 @@ Python. For Parquet, the path can be:
 - a directory of `.parquet` files: `FROM 'sales/'`
 - a glob pattern with `*`, `?`, `[...]` or recursive `**`: `FROM 'sales/**/*.parquet'`
 
-Only `read_parquet` also takes:
+`read_parquet` and `read_csv`, but not a quoted path, also take:
 
 - a list of files, directories or globs: `FROM read_parquet(['a.parquet', 'more/*.parquet'])`
 - a string parameter: `FROM read_parquet(?)`
-- `binary_as_string => true` after the path, for files that
-  [do not say which columns are text](parquet.md#read-query-and-write). DuckDB's
-  `binary_as_string = true` means the same.
+
+Only `read_parquet` takes `binary_as_string => true` after the path, for files that
+[do not say which columns are text](parquet.md#read-query-and-write). DuckDB's
+`binary_as_string = true` means the same.
 
 `DESCRIBE 'sales/*.parquet'` inspects the schema of a Parquet file, directory or
 glob. Glob matches are read in sorted path order, and all matched files must
