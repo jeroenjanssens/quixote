@@ -43,6 +43,15 @@ def test_query_reads_a_csv_file(conn, tmp_path):
         assert cur.fetch_arrow_table().to_pydict() == {"n": [3]}
 
 
+def test_copy_writes_a_csv_file(conn, tmp_path):
+    path = tmp_path / "out.csv"
+    with conn.cursor() as cur:
+        cur.execute(f"COPY (SELECT 1 AS k, 'x,y' AS v) TO '{path}' (FORMAT CSV)")
+        assert path.read_text() == 'k,v\n1,"x,y"\n'
+        cur.execute(f"COPY (SELECT 2 AS k) TO '{tmp_path / 'out.tsv'}' (HEADER false)")
+        assert (tmp_path / "out.tsv").read_text() == "2\n"
+
+
 def test_parameters_and_ddl(conn):
     with conn.cursor() as cur:
         cur.execute("CREATE TABLE base AS SELECT x FROM (VALUES (1), (2), (3)) t(x)")
