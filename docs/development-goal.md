@@ -2,7 +2,7 @@
 type: Reference
 title: "Quixote development goal"
 description: "Development goal, alpha delivery milestones, performance acceptance rules, and execution boundaries."
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-22T09:46:10Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-22T09:46:10Z" }
 ---
 
 # Quixote development goal
@@ -109,6 +109,56 @@ claim full Polars semantics, arbitrary Parquet schemas, or all TPC-H plans.
 Follow the alpha with Q1, then Q3, and then workload-driven TPC-H physical-plan
 support. UTF-8, float64, averages, sorting, and joins enter with those explicit
 subsequent slices.
+
+## CSV and the command line
+
+Established 2026-12-29. Status: active.
+
+Read and write CSV through the C++, SQL, Python and ADBC APIs, and ship a
+`quixote` program that answers SQL on the command line, so that Quixote can
+join [csv-cli-bench](https://github.com/jeroenjanssens/csv-cli-bench). The
+program must start fast, and the reader must give the right answer on CSV as
+it is found in the wild. The [CSV design](design/csv.md) holds the contracts.
+
+| Order | Observable result |
+| --- | --- |
+| 1 | The CSV design is written and another model has reviewed it adversarially, with no blocking finding left, before any reader code |
+| 2 | `read_csv(...)`, `FROM 'file.csv'`, `ScanCsv` and `scan_csv` read every quirk of the design's policy as it says |
+| 3 | `COPY ... (FORMAT CSV)`, `WriteCsv` and `sink_csv` write CSV that Quixote and Python's `csv` module read back unchanged |
+| 4 | `quixote` is installed with the C++ SDK and in the wheels, and its behavior is tested |
+| 5 | Gzip-compressed CSV is read, and `SELECT * RENAME (a AS b)` works |
+| 6 | The user guide has CSV and command-line pages with runnable examples |
+| 7 | csv-cli-bench has a Quixote entry for all 32 tasks, and every one of them is valid |
+
+Gates:
+
+- **Correct.** Every cell of csv-cli-bench's messy check passes. Every rule of
+  the design's policy has a test. Thousands of generated messy files read the
+  same in Quixote, Python's `csv` module and DuckDB with explicit options. A
+  parallel read with 64-byte chunks equals a read with one chunk. A value that
+  does not fit its column's type is an error, never a changed value.
+- **Fast to start.** The median of `quixote -c "SELECT 1 AS one"` is within
+  1.0 ms of `/usr/bin/true`, with `hyperfine -N` and at least 300 runs. This
+  is measured on Apple Silicon first. The same gate holds on Linux before
+  anything about Linux is claimed.
+- **Fast to read and write.** At 10M rows on Apple Silicon, with the
+  csv-cli-bench harness and its answer checks, Quixote's median for each of
+  count, filter, group-by and join is within 1.25 times the fastest of DuckDB,
+  the Polars CLI and the DataFusion CLI, and its geometric mean over all tasks,
+  relative to the fastest tool, is no worse than any of theirs. No task runs
+  out of memory.
+- **No regression.** A change to a shared path, such as the runtime, the thread
+  pool or the SQL parser, does not make TPC-H or ClickBench slower beyond the
+  noise of two series, measured before and after on the same machine.
+- **Honest.** Nothing in the engine knows the benchmark's schema, data or
+  queries. Another model argues what the authors of each other tool would
+  suggest for its commands, that is tried, and the review is kept with the
+  results. A number that favors Quixote is looked into before it is recorded.
+  Adverse results stay in the record.
+
+A missed gate is a reason to keep working, not to drop the gate. For this goal
+the user authorized, on 2026-12-29, reviews by another model and roborev
+reviews of every commit.
 
 ## Alpha acceptance
 
