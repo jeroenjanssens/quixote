@@ -103,7 +103,9 @@ See [Profile a query](profiling.md) for operator timings, memory use and executi
 - Read `query.schema` (and `query.schema.names`) or call `query.explain()` to
   inspect a plan before execution. Call `collect()`, `to_arrow()`, `to_polars()`
   or `stream()` to read results. Use `sink_parquet(path)` or
-  `write_parquet(path)` to write them to a file.
+  `write_parquet(path)` to write them to a file, and `sink_csv(path)` or
+  `write_csv(path)`, with `delim=` and `header=`, to write CSV. A CSV file can be
+  `"/dev/stdout"`, which gets the rows as they come.
 - Convert a collected `Result` with `result.to_arrow()` or `result.to_polars()`
   (or pass it directly to `pa.table(result)` or `polars.DataFrame(result)`).
   Neither PyArrow nor Polars is required unless you call those helpers.

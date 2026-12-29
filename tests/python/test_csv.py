@@ -1,5 +1,7 @@
-"""What a Python program relies on when it reads CSV: scan_csv's options, SQL on a CSV file, and the errors."""
+"""What a Python program relies on when it reads and writes CSV: scan_csv's and sink_csv's options, SQL on a CSV
+file, and the errors."""
 
+import csv
 import subprocess
 import sys
 
@@ -107,6 +109,52 @@ def test_from_path_reads_parquet_by_its_content_under_any_name(tmp_path):
         except NotImplementedError:
             pytest.skip("built without Parquet")
         assert got.to_pydict() == {"s": [3]}
+
+
+def test_sink_csv_reads_back_with_the_csv_module(tmp_path):
+    path = tmp_path / "out.csv"
+    texts = ["plain", "x,y", 'q"q', "a\nb", "c\rd", "", None, " lead", "trail ", "caf\u00e9"]
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        session.from_arrow(pa.table({"i": list(range(len(texts))), "s": texts})).sink_csv(path)
+    with open(path, newline="", encoding="utf-8") as file:
+        rows = list(csv.reader(file))
+    # The csv module reads NULL and an empty text alike; the bytes tell them apart.
+    assert rows == [["i", "s"]] + [[str(i), text or ""] for i, text in enumerate(texts)]
+    assert b'5,""\n6,\n' in path.read_bytes()
+
+
+def test_sink_csv_takes_its_options(tmp_path):
+    path = tmp_path / "out.tsv"
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        query = session.sql("SELECT 1 AS a, 'x,y' AS b")
+        query.sink_csv(path, delim="\t", header=False)
+        assert path.read_text() == "1\tx,y\n"
+        # A file that is there stays unless the write may overwrite it.
+        with pytest.raises(OSError):
+            query.sink_csv(path, sep="|")
+        assert path.read_text() == "1\tx,y\n"
+        query.sink_csv(path, sep="|", overwrite=True)
+        assert path.read_text() == "a|b\n1|x,y\n"
+        query.write_csv(path, overwrite=True)
+        assert path.read_text() == 'a,b\n1,"x,y"\n'
+        assert query.sink_csv(tmp_path / "p.csv", profile=True) is not None
+        with pytest.raises(ValueError, match="one character"):
+            query.sink_csv(tmp_path / "e.csv", delim="||")
+        with pytest.raises(ValueError, match="not both"):
+            query.sink_csv(tmp_path / "e.csv", delim=",", sep=",")
+        with pytest.raises(ValueError, match="delimiter"):
+            query.sink_csv(tmp_path / "e.csv", delim='"')
+        with pytest.raises(NotImplementedError, match="CSV cannot write column 'l'"):
+            session.sql("SELECT [1, 2] AS l").sink_csv(tmp_path / "e.csv")
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["out.tsv", "p.csv"]
+
+
+def test_sink_csv_writes_to_standard_output(tmp_path):
+    program = "import quixote as qe; qe.sql('SELECT range AS i FROM range(100000)').sink_csv('/dev/stdout')"
+    if sys.platform == "win32":
+        pytest.skip("Windows has no /dev/stdout")
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, check=True)
+    assert done.stdout == ("i\n" + "".join(f"{i}\n" for i in range(100000))).encode()
 
 
 def test_scan_csv_on_the_default_session(tmp_path):

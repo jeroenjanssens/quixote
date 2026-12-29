@@ -507,6 +507,19 @@ class Query:
                      memory_limit: _Bytes | None = None, max_contexts: int | None = None, profile: bool) -> QueryProfile | None: ...
     write_parquet = sink_parquet
     @overload
+    def sink_csv(self, path: str | _PathLike[str], *, delim: str | None = None, sep: str | None = None,
+                 header: bool = True, overwrite: bool = False, memory_limit: _Bytes | None = None,
+                 max_contexts: int | None = None, profile: Literal[False] = False) -> None: ...
+    @overload
+    def sink_csv(self, path: str | _PathLike[str], *, delim: str | None = None, sep: str | None = None,
+                 header: bool = True, overwrite: bool = False, memory_limit: _Bytes | None = None,
+                 max_contexts: int | None = None, profile: Literal[True]) -> QueryProfile: ...
+    @overload
+    def sink_csv(self, path: str | _PathLike[str], *, delim: str | None = None, sep: str | None = None,
+                 header: bool = True, overwrite: bool = False, memory_limit: _Bytes | None = None,
+                 max_contexts: int | None = None, profile: bool) -> QueryProfile | None: ...
+    write_csv = sink_csv
+    @overload
     def sink_vortex(self, path: str | _PathLike[str], *, overwrite: bool = False,
                     memory_limit: _Bytes | None = None, max_contexts: int | None = None, profile: Literal[False] = False) -> None: ...
     @overload

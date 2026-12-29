@@ -7,6 +7,7 @@
 #include "quixote/error.h"
 #include "quixote/csv.h"
 #include "csv/options.h"
+#include "csv/write.h"
 #include "quixote/sql.h"
 #include "sql/ast.h"
 #include "sql/catalog.h"
@@ -1592,6 +1593,28 @@ void Bind(nb::module_& module) {
     }, "path"_a, nb::kw_only(), "compression"_a = "zstd", "compression_level"_a = nb::none(), "row_group_rows"_a = 131072,
        "page_rows"_a = 8192, "overwrite"_a = false, "memory_limit"_a = nb::none(), "max_contexts"_a = nb::none(), "profile"_a = false,
        "Execute a bounded local Parquet write. compression is zstd, snappy, lz4, gzip or uncompressed.\ncompression_level is for zstd only, from 1 (the default) to 22.\nPaths accept str/PathLike[str]; overwrite is explicit. Waits for footer/close\nand removes a newly created partial output on failure.")
+    .def("sink_csv", [](const PyQuery& self, nb::handle path, nb::handle delim, nb::handle sep, bool header,
+                        bool overwrite, nb::handle memory, nb::handle contexts, bool profile) -> std::optional<QueryProfile> {
+      const auto native_path = FilePath(path);
+      if (!delim.is_none() && !sep.is_none()) throw nb::value_error("give delim or sep, not both");
+      const nb::handle given = delim.is_none() ? sep : delim;
+      CsvWriteOptions options{.header = header, .overwrite = overwrite};
+      if (!given.is_none()) {
+        if (!nb::isinstance<nb::str>(given)) throw nb::type_error("delim must be a str of one character");
+        const auto text = nb::cast<std::string>(given);
+        if (text.size() != 1) throw nb::value_error("delim must be one character");
+        options.delim = text[0];
+      }
+      CheckSignals(); const auto execution = Options(memory, contexts, profile);
+      return Run([&] {
+        return detail::csv::StartWrite(*self.value, detail::OpenWriteFile(native_path, overwrite, {}, detail::kCsvFile),
+                                       options, execution);
+      });
+    }, "path"_a, nb::kw_only(), "delim"_a = nb::none(), "sep"_a = nb::none(), "header"_a = true, "overwrite"_a = false,
+       "memory_limit"_a = nb::none(), "max_contexts"_a = nb::none(), "profile"_a = false,
+       "Execute and write the result as CSV. delim (or sep) is one character, ',' by default.\n"
+       "Paths accept str/PathLike[str]; overwrite is explicit. A file appears only after a complete\n"
+       "write; standard output, a FIFO or a device is written as the rows come.")
     .def("sink_vortex", [](const PyQuery& self, nb::handle path, bool overwrite, nb::handle memory,
                            nb::handle contexts, bool profile) -> std::optional<QueryProfile> {
 #ifdef QUIXOTE_WITH_VORTEX
@@ -1644,6 +1667,7 @@ void Bind(nb::module_& module) {
   auto query_type = module.attr("Query");
   query_type.attr("write_parquet") = query_type.attr("sink_parquet");
   query_type.attr("write_vortex") = query_type.attr("sink_vortex");
+  query_type.attr("write_csv") = query_type.attr("sink_csv");
   nb::class_<PyGroupedQuery>(module, "GroupedQuery", "Grouped query builder; agg binds its reductions and returns a Query.")
     .def("agg", [](const PyGroupedQuery& self, nb::args expressions) {
       std::vector<Expr> aggregates; aggregates.reserve(expressions.size());

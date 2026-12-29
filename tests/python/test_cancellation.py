@@ -14,7 +14,7 @@ from runtime_factory import make_runtime
 import _quixote_test as support
 
 
-@pytest.mark.parametrize("operation", ["collect", pytest.param("sink", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("operation", ["collect", "sink_csv", pytest.param("sink", marks=pytest.mark.skipif(
     not os.environ.get("QUIXOTE_TEST_PARQUET"), reason="requires the optional Parquet component"))])
 @pytest.mark.parametrize("settlement", ["batch", "eof", "error"])
 def test_cancel_background_python_producer(tmp_path, operation, settlement):
@@ -42,6 +42,8 @@ def test_cancel_background_python_producer(tmp_path, operation, settlement):
                 try:
                     if operation == "sink":
                         query.sink_parquet(tmp_path / "cancelled.parquet")
+                    elif operation == "sink_csv":
+                        query.sink_csv(tmp_path / "cancelled.csv")
                     else:
                         query.collect()
                 except BaseException as error:
