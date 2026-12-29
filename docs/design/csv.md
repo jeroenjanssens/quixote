@@ -256,6 +256,10 @@ start. The plan owns the one-shot source: the bytes read while planning move
 into the execution, and opening the plan a second time, as a self-join of
 `/dev/stdin` would, is an error rather than an empty result.
 
+The first version reads such input whole when the plan opens it, outside the
+query's memory budget, and a query that stops early still waits for the writer
+to close. Reading in order, as below, replaces that together with gzip.
+
 Reading in order needs no dedicated context, which the pipeline could hold
 back. A context whose next chunk has not been read yet starts the read with
 `StartIO`, or with `StartHostCall` for a pipe whose writer may never write, and
@@ -268,8 +272,9 @@ progress.
 standard input is redirected from a regular file.
 
 When a query plans a file and when it runs it, the reader checks that the
-file's size, modification time and inode have not changed, and fails if they
-have. A file that grows during a query is an error.
+file's size, modification time and inode have not changed, through the open
+descriptor and through the path, so that a file renamed over the path counts as
+a change too, and fails if they have. A file that grows during a query is an error.
 
 ### Gzip
 

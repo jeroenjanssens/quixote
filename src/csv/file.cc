@@ -3,6 +3,7 @@
 #include "file_error.h"
 #include <cstring>
 #include <utility>
+#include <vector>
 #if defined(_WIN32)
 #include "win32.h"
 #else
@@ -41,6 +42,18 @@ class TextInput final : public CsvInput {
   throw FileError({static_cast<int>(error), std::system_category()}, path);
 }
 
+// Closes the handle unless it is given away.
+struct Handle {
+  HANDLE value = INVALID_HANDLE_VALUE;
+  explicit Handle(HANDLE h) : value(h) {}
+  Handle(const Handle&) = delete;
+  Handle& operator=(const Handle&) = delete;
+  ~Handle() {
+    if (value != INVALID_HANDLE_VALUE) CloseHandle(value);
+  }
+  HANDLE Release() { return std::exchange(value, INVALID_HANDLE_VALUE); }
+};
+
 class FileInput final : public CsvInput {
  public:
   struct Version {
@@ -72,8 +85,12 @@ class FileInput final : public CsvInput {
     }
   }
   void CheckUnchanged() const override {
-    Version now;
+    // The open handle sees changes in place; the path, a file renamed over it.
+    Version now, at_path;
     if (!Describe(file_, now) || now != version_) Changed(path_);
+    Handle again(CreateFileW(win32::Widen(path_).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (again.value == INVALID_HANDLE_VALUE || !Describe(again.value, at_path) || at_path != version_) Changed(path_);
   }
 
  private:
@@ -85,6 +102,18 @@ class FileInput final : public CsvInput {
 [[noreturn]] void Fail(const std::string& path, int error = errno) {
   throw FileError({error, std::generic_category()}, path);
 }
+
+// Closes the descriptor unless it is given away.
+struct Descriptor {
+  int value = -1;
+  explicit Descriptor(int fd) : value(fd) {}
+  Descriptor(const Descriptor&) = delete;
+  Descriptor& operator=(const Descriptor&) = delete;
+  ~Descriptor() {
+    if (value >= 0) ::close(value);
+  }
+  int Release() { return std::exchange(value, -1); }
+};
 
 class FileInput final : public CsvInput {
  public:
@@ -120,8 +149,10 @@ class FileInput final : public CsvInput {
     }
   }
   void CheckUnchanged() const override {
+    // The descriptor sees changes in place; the path, a file renamed over it.
     struct stat stat;
     if (::fstat(fd_, &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
+    if (::stat(path_.c_str(), &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
   }
 
  private:
@@ -139,61 +170,54 @@ std::shared_ptr<CsvInput> CsvInput::FromText(std::string text, std::string name)
 
 std::shared_ptr<CsvInput> CsvInput::Open(const std::string& path) {
 #if defined(_WIN32)
-  HANDLE file = CreateFileW(win32::Widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-  if (file == INVALID_HANDLE_VALUE) Fail(path);
-  if (GetFileType(file) == FILE_TYPE_DISK) {
+  Handle file(CreateFileW(win32::Widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr));
+  if (file.value == INVALID_HANDLE_VALUE) Fail(path);
+  if (GetFileType(file.value) == FILE_TYPE_DISK) {
     FileInput::Version version;
-    if (!FileInput::Describe(file, version)) {
-      const auto error = GetLastError();
-      CloseHandle(file);
-      Fail(path, error);
-    }
-    return std::make_shared<FileInput>(file, path, version);
+    if (!FileInput::Describe(file.value, version)) Fail(path);
+    auto input = std::make_shared<FileInput>(file.value, path, version);
+    file.Release();
+    return input;
   }
-  // A pipe or a console: read it whole, with a handle for plain reads.
-  CloseHandle(file);
-  file = CreateFileW(win32::Widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                     FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) Fail(path);
+  // A pipe or a console: read it whole, from the handle that is open, since opening a named pipe again would take
+  // another instance of it. A pipe ignores the offset.
   std::string text;
-  char buffer[1 << 16];
+  std::vector<char> buffer(1 << 16);
   for (;;) {
     DWORD got = 0;
-    if (!ReadFile(file, buffer, sizeof buffer, &got, nullptr) || got == 0) break;
-    text.append(buffer, got);
-  }
-  CloseHandle(file);
-  return std::make_shared<TextInput>(std::move(text), path);
-#else
-  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) Fail(path);
-  struct stat stat;
-  if (::fstat(fd, &stat) < 0) {
-    const int error = errno;
-    ::close(fd);
-    Fail(path, error);
-  }
-  if (S_ISDIR(stat.st_mode)) {
-    ::close(fd);
-    Fail(path, EISDIR);
-  }
-  if (S_ISREG(stat.st_mode)) return std::make_shared<FileInput>(fd, path, FileInput::Describe(stat));
-  // Standard input, a named pipe or a device: read it whole, once.
-  std::string text;
-  char buffer[1 << 16];
-  for (;;) {
-    const ssize_t got = ::read(fd, buffer, sizeof buffer);
-    if (got < 0) {
-      if (errno == EINTR) continue;
-      const int error = errno;
-      ::close(fd);
+    if (!win32::TransferAt(false, file.value, text.size(), buffer.data(), static_cast<DWORD>(buffer.size()), &got)) {
+      const DWORD error = GetLastError();
+      if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) break;
       Fail(path, error);
     }
     if (got == 0) break;
-    text.append(buffer, static_cast<size_t>(got));
+    text.append(buffer.data(), got);
   }
-  ::close(fd);
+  return std::make_shared<TextInput>(std::move(text), path);
+#else
+  Descriptor fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
+  if (fd.value < 0) Fail(path);
+  struct stat stat;
+  if (::fstat(fd.value, &stat) < 0) Fail(path);
+  if (S_ISDIR(stat.st_mode)) Fail(path, EISDIR);
+  if (S_ISREG(stat.st_mode)) {
+    auto input = std::make_shared<FileInput>(fd.value, path, FileInput::Describe(stat));
+    fd.Release();
+    return input;
+  }
+  // Standard input, a named pipe or a device: read it whole, once.
+  std::string text;
+  std::vector<char> buffer(1 << 16);
+  for (;;) {
+    const ssize_t got = ::read(fd.value, buffer.data(), buffer.size());
+    if (got < 0) {
+      if (errno == EINTR) continue;
+      Fail(path);
+    }
+    if (got == 0) break;
+    text.append(buffer.data(), static_cast<size_t>(got));
+  }
   return std::make_shared<TextInput>(std::move(text), path);
 #endif
 }

@@ -2,7 +2,8 @@
 #pragma once
 
 // The bytes of a CSV input. A regular file is read at any offset and must not change between planning and reading. An
-// input that can be read only once, such as standard input or a named pipe, is read whole when it is opened.
+// input that can be read only once, such as standard input or a named pipe, is read whole when it is opened: a first
+// step, which docs/design/csv.md describes.
 
 #include <cstdint>
 #include <memory>
@@ -21,9 +22,10 @@ class CsvInput {
 
   virtual uint64_t size() const = 0;
   virtual const std::string& path() const = 0;
-  // Fills `out` from `offset`. Throws FileError if the input is shorter than that or changed since it was opened.
+  // Fills `out` from `offset`. Throws FileError if the input is shorter than that. It notices no other change: the
+  // caller calls CheckUnchanged after it has read.
   virtual void Read(uint64_t offset, std::span<char> out) const = 0;
-  // Throws FileError if the input changed since it was opened.
+  // Throws FileError if the input changed since it was opened, in place or by another file at its path.
   virtual void CheckUnchanged() const = 0;
 };
 
