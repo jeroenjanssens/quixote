@@ -307,6 +307,50 @@ std::string_view TrimSpaces(std::string_view text) {
   return text;
 }
 
+bool Fits(std::string_view value, CsvType type) {
+  switch (type) {
+    case CsvType::kBoolean: {
+      bool flag;
+      return ParseBoolean(value, flag);
+    }
+    case CsvType::kBigint: {
+      int64_t integer;
+      return ParseBigint(value, integer);
+    }
+    case CsvType::kDecimal: {
+      __int128 wide;
+      return ParseDecimal38(value, wide);
+    }
+    case CsvType::kDouble: {
+      double number;
+      NumberShape shape;
+      return ParseDouble(value, number, &shape) && !shape.inexact_integer;
+    }
+    case CsvType::kDate: {
+      int32_t days;
+      return ParseDate(value, days);
+    }
+    case CsvType::kTime: {
+      Clock clock;
+      return ParseTime(value, clock) && clock.digits <= 6;
+    }
+    case CsvType::kTimestamp:
+    case CsvType::kTimestampTz: {
+      Stamp stamp;
+      int64_t ticks;
+      return ParseStamp(value, stamp) && stamp.zoned == (type == CsvType::kTimestampTz) && StampMicros(stamp, ticks);
+    }
+    case CsvType::kTimestampNs: {
+      Stamp stamp;
+      int64_t ticks;
+      return ParseStamp(value, stamp) && !stamp.zoned && StampNanos(stamp, ticks);
+    }
+    case CsvType::kVarchar:
+      return true;
+  }
+  return false;
+}
+
 void TypeSniffer::Add(std::string_view value) {
   seen_ = true;
   bool flag;

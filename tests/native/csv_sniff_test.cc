@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT
+#include "check.h"
+#include "csv/sniff.h"
+#include <quixote/error.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+using namespace quixote::detail::csv;
+using T = CsvType;
+
+namespace {
+
+std::filesystem::path folder;
+
+std::string Bytes(const std::string& name) {
+  std::ifstream in(folder / name, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+
+Sniffed Of(const std::string& name, const CsvOptions& options = {}) {
+  const auto text = Bytes(name);
+  return Sniff({text.data(), text.size()}, true, options, name);
+}
+
+std::string Error(const std::string& name, const CsvOptions& options = {}) {
+  try {
+    Of(name, options);
+  } catch (const quixote::EngineError& error) {
+    CHECK(error.code() == quixote::ErrorCode::Invalid);
+    return error.what();
+  }
+  return {};
+}
+
+bool Contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+using Names = std::vector<std::string>;
+using Types = std::vector<CsvType>;
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CHECK(argc == 2);
+  folder = argv[1];
+  const Names plain_names{"id", "name", "score", "day", "flag"};
+  const Types plain_types{T::kBigint, T::kVarchar, T::kDouble, T::kDate, T::kBoolean};
+
+  // The messy quirks keep the plain file's dialect, header, names and types.
+  for (std::string name : {"plain", "quoted_delimiter", "embedded_newline", "escaped_quote", "crlf", "utf8", "bom",
+                           "all_quoted", "no_final_newline", "lone_cr", "mixed_endings", "blank_lines"}) {
+    const auto sniffed = Of(name + ".csv");
+    CHECK(sniffed.dialect.delimiter == ',');
+    CHECK(sniffed.dialect.escape == '"');
+    CHECK(sniffed.header);
+    CHECK(sniffed.names == plain_names);
+    CHECK(sniffed.types == plain_types);
+    CHECK(sniffed.dialect.columns == 5);
+  }
+  CHECK(Of("bom.csv").data_start == 3);
+  CHECK(Of("plain.csv").data_start == 0);
+
+  // Dialects.
+  CHECK(Of("semicolon.csv").dialect.delimiter == ';');
+  CHECK(Of("tab.tsv").dialect.delimiter == '\t');
+  CHECK(Of("pipe.csv").dialect.delimiter == '|');
+  {
+    const auto sniffed = Of("sep_line.csv");
+    CHECK(sniffed.dialect.delimiter == ';');
+    CHECK(sniffed.names == plain_names);
+    CHECK(sniffed.data_start == 6);
+  }
+  CHECK(Of("semicolon.csv", {.delimiter = ','}).names.size() == 1);
+  CHECK(Of("backslash_escape.csv").dialect.escape == '\\');
+  CHECK(Of("escaped_quote.csv").dialect.escape == '"');
+  {
+    const auto sniffed = Of("comment.csv", {.comment = '#'});
+    CHECK(sniffed.names == plain_names);
+    CHECK(sniffed.types == plain_types);
+    // Without comments, the comment line is a header of one field.
+    CHECK(Of("comment.csv").names == Names{"# exported 2024-01-02"});
+  }
+  {
+    const auto sniffed = Of("plain.csv", {.header = false});
+    CHECK(!sniffed.header);
+    CHECK((sniffed.names == Names{"column0", "column1", "column2", "column3", "column4"}));
+    CHECK(sniffed.types == Types(5, T::kVarchar));
+  }
+
+  // NULLs leave types alone; the tokens only in typed columns.
+  CHECK((Of("empty_fields.csv").types == Types{T::kBigint, T::kVarchar, T::kDouble}));
+  CHECK((Of("empty_fields.csv", {.allow_quoted_nulls = false}).types == Types{T::kBigint, T::kVarchar, T::kVarchar}));
+  CHECK((Of("na_tokens.csv").types == Types{T::kBigint, T::kDouble, T::kVarchar}));
+  CHECK((Of("na_tokens.csv", {.nullstr = std::vector<std::string>{""}}).types == Types{T::kBigint, T::kVarchar, T::kVarchar}));
+  CHECK((Of("spaces.csv").types[1] == T::kDouble));
+
+  // Rows and header names.
+  CHECK((Of("header_names.csv").names == Names{"a", "column1", "a_1", "b", "a_2"}));
+  {
+    const auto sniffed = Of("header_only.csv");
+    CHECK(sniffed.header);
+    CHECK((sniffed.names == Names{"a", "b"}));
+    CHECK((sniffed.types == Types{T::kVarchar, T::kVarchar}));
+  }
+  CHECK((Of("trailing_delimiter.csv").names == Names{"a", "b", "column2"}));
+  CHECK(Of("short_rows.csv").dialect.columns == 3);
+  CHECK(Of("long_rows.csv").dialect.columns == 2);
+  {
+    const auto sniffed = Of("one_column_blank.csv");
+    CHECK(sniffed.names == Names{"x"});
+    CHECK(sniffed.types == Types{T::kVarchar});
+  }
+
+  // Types.
+  CHECK((Of("types.csv").types ==
+         Types{T::kBoolean, T::kBigint, T::kDouble, T::kDate, T::kTimestamp, T::kTimestampTz, T::kVarchar}));
+  CHECK(Of("big_integer.csv").types == Types{T::kDecimal});
+  CHECK(Of("leading_zeros.csv").types[0] == T::kVarchar);
+  CHECK(Of("big_and_fraction.csv").types == Types{T::kVarchar});
+  CHECK((Of("times.csv").types == Types{T::kTime, T::kTimestampNs, T::kTimestamp}));
+  CHECK(Of("plain.csv", {.all_varchar = true}).types == Types(5, T::kVarchar));
+  CHECK(Of("plain.csv", {.types = {{"id", T::kVarchar}}}).types[0] == T::kVarchar);
+  CHECK(Contains(Error("plain.csv", {.types = {{"nope", T::kVarchar}}}), "no column named 'nope'"));
+
+  // What the sniffer refuses.
+  CHECK(Contains(Error("empty.csv"), "is empty"));
+  CHECK(Contains(Error("utf16.csv"), "is UTF-16"));
+  CHECK(Contains(Error("utf16_no_bom.csv"), "UTF-16"));
+  // Invalid UTF-8 is the scan's to report, for the rows that a query reads.
+  CHECK(Of("invalid_utf8.csv").names.size() == 2);
+}

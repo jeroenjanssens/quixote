@@ -66,6 +66,9 @@ bool IsNullToken(std::string_view text);
 // Without spaces and tabs at either end.
 std::string_view TrimSpaces(std::string_view text);
 
+// Whether a trimmed value that is not NULL fits a type.
+bool Fits(std::string_view value, CsvType type);
+
 // Finds the first type of the table that every value given fits. Values are trimmed, and NULLs left out.
 class TypeSniffer {
  public:

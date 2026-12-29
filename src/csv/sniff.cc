@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT
+#include "csv/sniff.h"
+#include <quixote/error.h>
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <set>
+
+namespace quixote::detail::csv {
+
+namespace {
+
+struct Field {
+  std::string text;
+  bool quoted = false;
+};
+using Row = std::vector<Field>;
+
+// The fields of the first rows.
+struct Rows {
+  static constexpr bool kEmits = true;
+  std::span<const char> bytes;
+  const Dialect* dialect;
+  uint64_t most;
+  std::vector<Row> rows;
+  Row row;
+  std::string scratch;
+  void Field(uint64_t begin, uint64_t end, uint8_t flags) {
+    if (rows.size() < most)
+      row.push_back({std::string(Decode(bytes, begin, end, flags, *dialect, scratch)), (flags & kFieldQuoted) != 0});
+  }
+  void EndRow() {
+    if (rows.size() < most) rows.push_back(std::move(row));
+    row.clear();
+  }
+};
+
+// How many fields each of the first rows has.
+struct Counts {
+  static constexpr bool kEmits = true;
+  uint64_t most;
+  std::map<uint64_t, uint64_t> rows_with;
+  uint64_t fields = 0, seen = 0;
+  void Field(uint64_t, uint64_t, uint8_t) { ++fields; }
+  void EndRow() {
+    if (seen++ < most) ++rows_with[fields];
+    fields = 0;
+  }
+};
+
+[[noreturn]] void Fail(std::string_view source, std::string_view what) {
+  throw EngineError(ErrorCode::Invalid, std::string(source) + " " + std::string(what));
+}
+
+bool StartsWith(std::span<const char> bytes, std::string_view prefix) {
+  return bytes.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), bytes.begin());
+}
+
+// Whether the sample reads without a fault with this dialect.
+bool ReadsCleanly(std::span<const char> body, bool whole, const Dialect& dialect) {
+  CountOnly none;
+  return Run(body, 0, body.size(), Start::kRow, dialect, none, false, whole).fault.problem == Problem::kNone;
+}
+
+}  // namespace
+
+bool IsNullField(std::string_view field, bool quoted, CsvType type, const CsvOptions& options) {
+  if (field.empty()) return !quoted || options.allow_quoted_nulls;
+  if (options.nullstr) return std::find(options.nullstr->begin(), options.nullstr->end(), field) != options.nullstr->end();
+  if (type == CsvType::kVarchar) return false;
+  const std::string_view value = TrimSpaces(field);
+  return value.empty() || IsNullToken(value);
+}
+
+Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& options, std::string_view source) {
+  Sniffed sniffed;
+  uint64_t start = 0;
+  if (StartsWith(sample, "\xEF\xBB\xBF")) start = 3;
+  if (StartsWith(sample, "\xFF\xFE") || StartsWith(sample, "\xFE\xFF"))
+    Fail(source, "is UTF-16; convert it to UTF-8 first");
+  // UTF-16 without a byte order mark has a NUL in every other byte of ASCII text.
+  if (!sample.empty() && std::count(sample.begin(), sample.end(), '\0') * 4 > static_cast<std::ptrdiff_t>(sample.size()))
+    Fail(source, "is UTF-16 or binary; convert it to UTF-8 first");
+
+  Dialect dialect;
+  dialect.quote = options.quote.value_or('"');
+  dialect.escape = dialect.quote;
+  if (options.comment) {
+    dialect.comment = *options.comment;
+    dialect.has_comment = true;
+  }
+  dialect.max_line_size = std::numeric_limits<uint64_t>::max();
+  // An Excel sep= first line sets the delimiter.
+  std::optional<char> delimiter = options.delimiter;
+  {
+    const auto rest = sample.subspan(start);
+    if (StartsWith(rest, "sep=") && rest.size() >= 6 && (rest[5] == '\n' || rest[5] == '\r')) {
+      if (!delimiter) delimiter = rest[4];
+      start += 6;
+      if (rest[5] == '\r' && rest.size() > 6 && rest[6] == '\n') ++start;
+    }
+  }
+  sniffed.data_start = start;
+  // The sample ends at its last line-terminator byte, unless it is all of the input.
+  std::span<const char> body = sample.subspan(start);
+  if (!whole) {
+    size_t cut = body.size();
+    while (cut > 0 && body[cut - 1] != '\n' && body[cut - 1] != '\r') --cut;
+    if (cut > 0) body = body.first(cut);
+  }
+
+  if (!delimiter) {
+    // Only delimiters that split rows compete: those whose most common number of fields is 2 or more. The most rows
+    // with that number win, then the higher number; a tie, or none that splits, keeps the comma.
+    delimiter = ',';
+    uint64_t best_rows = 0, best_fields = 0;
+    for (char candidate : {',', ';', '\t', '|'}) {
+      Dialect trial = dialect;
+      trial.delimiter = candidate;
+      trial.strict = false;
+      Counts counts{options.sample_rows};
+      Run(body, 0, body.size(), Start::kRow, trial, counts, false, whole);
+      uint64_t common = 0, rows = 0;
+      for (auto [fields, with] : counts.rows_with)
+        if (with >= rows) common = fields, rows = with;
+      if (common < 2) continue;
+      if (rows > best_rows || (rows == best_rows && common > best_fields)) {
+        delimiter = candidate;
+        best_rows = rows;
+        best_fields = common;
+      }
+    }
+  }
+  dialect.delimiter = *delimiter;
+  if (options.escape) {
+    dialect.escape = *options.escape;
+  } else {
+    // A backslash only when the sample reads with it and not with doubled quotes.
+    Dialect backslash = dialect;
+    backslash.escape = '\\';
+    if (ReadsCleanly(body, whole, backslash) && !ReadsCleanly(body, whole, dialect)) dialect.escape = '\\';
+  }
+
+  // The first rows, read leniently: a fault is the scan's to report, with its line.
+  Dialect reading = dialect;
+  reading.strict = false;
+  Rows first{body, &reading, options.sample_rows + 1};
+  Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
+  if (first.rows.empty()) {
+    if (!whole) Fail(source, "has no line break in its first " + std::to_string(sample.size()) + " bytes");
+    Fail(source, "is empty");
+  }
+  const size_t columns = first.rows[0].size();
+  if (columns == 1) {
+    // In a file of one column, a blank line is a row with an empty field.
+    reading.columns = 1;
+    first = Rows{body, &reading, options.sample_rows + 1};
+    Run(body, 0, body.size(), Start::kRow, reading, first, false, whole);
+  }
+  const auto& rows = first.rows;
+  auto types_of = [&](size_t from) {
+    std::vector<TypeSniffer> sniffers(columns);
+    for (size_t r = from; r < rows.size(); ++r)
+      for (size_t c = 0; c < columns && c < rows[r].size(); ++c) {
+        const auto& field = rows[r][c];
+        if (!IsNullField(field.text, field.quoted, CsvType::kBigint, options)) sniffers[c].Add(TrimSpaces(field.text));
+        else if (field.quoted && field.text.empty() && !options.allow_quoted_nulls) sniffers[c].Add("");
+      }
+    std::vector<CsvType> types;
+    for (auto& sniffer : sniffers) types.push_back(sniffer.Type());
+    return types;
+  };
+  if (options.header) {
+    sniffed.header = *options.header;
+  } else if (rows.size() == 1) {
+    sniffed.header = true;
+  } else {
+    // A header if every column is text, or if the first row does not fit the types of the rows below it.
+    const auto below = types_of(1);
+    bool all_text = true, misfit = false;
+    for (size_t c = 0; c < columns; ++c) {
+      all_text = all_text && below[c] == CsvType::kVarchar;
+      const auto& field = rows[0][c];
+      if (below[c] != CsvType::kVarchar && !IsNullField(field.text, field.quoted, below[c], options) &&
+          !Fits(TrimSpaces(field.text), below[c]))
+        misfit = true;
+    }
+    sniffed.header = all_text || misfit;
+  }
+  sniffed.types = types_of(sniffed.header ? 1 : 0);
+
+  // Names: empty ones are column<n>, counted from 0, and repeated ones get _1, _2 and so on, as in DuckDB.
+  std::set<std::string> taken;
+  for (size_t c = 0; c < columns; ++c) {
+    std::string name = sniffed.header ? rows[0][c].text : std::string();
+    if (name.empty()) name = "column" + std::to_string(c);
+    if (taken.count(name)) {
+      for (size_t k = 1;; ++k) {
+        std::string next = name + "_" + std::to_string(k);
+        if (!taken.count(next)) {
+          name = std::move(next);
+          break;
+        }
+      }
+    }
+    taken.insert(name);
+    sniffed.names.push_back(std::move(name));
+  }
+  if (options.all_varchar) std::fill(sniffed.types.begin(), sniffed.types.end(), CsvType::kVarchar);
+  for (const auto& [name, type] : options.types) {
+    auto at = std::find(sniffed.names.begin(), sniffed.names.end(), name);
+    if (at == sniffed.names.end()) Fail(source, "has no column named '" + name + "' to give a type");
+    sniffed.types[static_cast<size_t>(at - sniffed.names.begin())] = type;
+  }
+  dialect.strict = options.strict_mode;
+  dialect.columns = static_cast<uint32_t>(columns);
+  dialect.max_line_size = options.max_line_size;
+  sniffed.dialect = dialect;
+  return sniffed;
+}
+
+}  // namespace quixote::detail::csv
