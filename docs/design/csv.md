@@ -469,21 +469,25 @@ code that writes files moves from the Parquet library into the core for this.
   runs in both. The defaults differ where this page says so: `null_padding` is
   on, and `nullstr` has the token list. `strict_mode=false` appends text after
   a closing quote (`"x"y` reads `xy`, as Python reads it), where DuckDB keeps
-  only `x`.
-- `FileScanOptions` gets the CSV options. They are comparable, because the
-  options are part of the key under which a statement reuses a scan. The
-  `inspect` and `write` hooks take the options. A registered file table keeps
-  the dialect and types that were sniffed when it was registered, so a later
-  sniff cannot disagree with the catalog.
+  only `x`. `sep` is another name for `delim`, and `'\t'` is a tab, as in
+  DuckDB. `types` is a struct of type names, as in `{'price': 'DOUBLE'}`.
+- `FileScanOptions` holds the named arguments as they are written: a name and
+  a boolean, a number, a text, a list of texts or a struct of texts. They are
+  comparable, because the options are part of the key under which a statement
+  reuses a scan. The planner checks the names; the CSV component checks the
+  values, with the same code for Python's `scan_csv`, so both say the same.
+  Registering a CSV file as a catalog table is left for later; until then
+  `CREATE VIEW ... AS SELECT * FROM read_csv(...)` sniffs at each statement.
 - `COPY ... TO 'file.csv' (FORMAT CSV, HEADER true, DELIMITER ',')`.
 - A quoted path in `FROM` chooses its format by its content first: `PAR1` at
-  both ends is Parquet, `1f 8b` at the start is gzip (read as CSV), and
-  Vortex's magic is Vortex. Otherwise `.csv`, `.tsv` and `.txt` are CSV (`.tsv`
-  with a tab), and any other regular file is Parquet, as today. A file that is
+  the start is Parquet, and `1f 8b` at the start is gzip (read as CSV).
+  Otherwise `.csv`, `.tsv` and `.txt` are CSV (the sniffer finds the tab of a
+  `.tsv`), and any other regular file is Parquet, as before. A file that is
   not regular, such as `/dev/stdin` or a FIFO, is CSV, because Parquet cannot
-  be read without seeking. A directory is Parquet, as today. A glob must match
-  files of one format. Looking at the content is I/O, so it happens where the
-  planner opens files, not in the parser.
+  be read without seeking. A directory is Parquet, as before, and a glob
+  follows the extension of its pattern. Looking at the content is I/O, so it
+  happens where the planner opens files, not in the parser. A Vortex file
+  needs `read_vortex`, as before.
 - `COPY ... TO` without `FORMAT` chooses by the extension as reading does:
   `.csv` and `.txt` write CSV, and `.tsv` writes CSV with a tab. This changes
   what such a statement did before, which wrote Parquet.

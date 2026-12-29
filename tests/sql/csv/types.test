@@ -20,7 +20,6 @@ true       5                     0.5        9999-12-31  2024-01-02 03:04:00     
 true       9223372036854775807   1000.0     2024-02-29  2024-01-02 03:04:05         2024-01-02 03:04:05+00        007
 
 # An integer beyond 64 bits is a decimal, so it stays exact.
-skipif duckdb
 query
 SELECT n FROM 'tests/fixtures/csv/big_integer.csv' ORDER BY n
 ----
@@ -69,7 +68,6 @@ id utf8  t utf8
 3        VARCHAR
 
 # A value that does not fit the type it was given is an error that names its line, column and value.
-skipif duckdb
 statement error Invalid
 SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', types = {'name': 'BIGINT'})
 ----

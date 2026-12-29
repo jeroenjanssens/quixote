@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "cells.h"
+#include "quixote/csv.h"
 #include "quixote/error.h"
 #include "quixote/runtime.h"
 #include "quixote/sql.h"
@@ -72,6 +73,7 @@ std::shared_ptr<quixote::Runtime> MakeRuntime(const Settings& settings, const st
 
 std::unique_ptr<quixote::Session> MakeSession(std::shared_ptr<quixote::Runtime> runtime, uint64_t query_memory) {
   auto session = std::make_unique<quixote::Session>(std::move(runtime), query_memory);
+  quixote::EnableCsvSql(*session);
 #if defined(QUIXOTE_SQLTEST_PARQUET)
   quixote::EnableParquetSql(*session);
 #endif

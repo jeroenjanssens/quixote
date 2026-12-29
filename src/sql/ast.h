@@ -244,6 +244,7 @@ struct TableRefAst {
   // The name of an unnest that was written as range(...) or generate_series(...). Otherwise empty.
   std::string series;
   bool parenthesized = false;  // (SELECT ...) LIMIT ...: the subquery is the query itself, not a table
+  bool from_path = false;  // FROM 'file': a read_parquet whose format the planner chooses by the file
   std::vector<ExprAst> func_args;
   // f(value, name => value): one entry for each of func_args up to the last named one, without text for a
   // value by position. Empty if no argument has a name.
@@ -524,6 +525,8 @@ struct StatementAst {
 using HostAggregateNames = std::function<bool(const std::string&)>;
 StatementAst ParseStatement(std::string_view sql, HostAggregateNames host_aggregates = {});
 StatementAst ParseStatement(std::shared_ptr<const SqlText> text, HostAggregateNames host_aggregates);
+// A whole SQL type, such as "DECIMAL(10, 2)". Throws SqlError for any other text.
+Type ParseTypeText(std::string_view text);
 // The same statement with these limits.
 StatementAst ParseAgain(const StatementAst& statement, HostAggregateNames host_aggregates, const LimitValues& limits);
 std::vector<StatementAst> ParseScript(std::string_view script, HostAggregateNames host_aggregates = {});

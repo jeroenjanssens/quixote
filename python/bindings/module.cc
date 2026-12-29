@@ -5,6 +5,8 @@
 #include "path_text.h"
 #include "profile.h"
 #include "quixote/error.h"
+#include "quixote/csv.h"
+#include "csv/options.h"
 #include "quixote/sql.h"
 #include "sql/ast.h"
 #include "sql/catalog.h"
@@ -834,6 +836,7 @@ void Bind(nb::module_& module) {
       auto session = std::shared_ptr<Session>(new Session(runtime_ref, limit), [](Session* session) {
         WithoutGil unlock; delete session;
       });
+      EnableCsvSql(*session);
 #ifdef QUIXOTE_WITH_PARQUET
       EnableParquetSql(*session);
 #endif
@@ -872,6 +875,56 @@ void Bind(nb::module_& module) {
     }, "path"_a, nb::kw_only(), "columns"_a = nb::none(), "binary_as_string"_a = false,
        "Scan a local path, directory, glob pattern, or iterable of them in order. columns limits input fields.\n"
        "With binary_as_string, bytes are text where a file does not say what they are.\nMetadata is read during planning; data reads and decode run on execution.")
+    .def("scan_csv", [](PySession& self, nb::handle path, nb::kwargs options) -> std::unique_ptr<PyQuery> {
+      std::vector<std::string> paths;
+      if (PyUnicode_Check(path.ptr()) || PyBytes_Check(path.ptr()) || PyByteArray_Check(path.ptr()) ||
+          PyObject_HasAttrString(path.type().ptr(), "__fspath__")) {
+        paths.push_back(FilePath(path));
+      } else {
+        for (auto item : path) paths.push_back(FilePath(item));
+      }
+      // The options as SQL's read_csv takes them. None leaves one out.
+      std::vector<detail::FileOption> named;
+      for (auto [key, value] : options) {
+        if (value.is_none()) continue;
+        detail::FileOption option{nb::cast<std::string>(key), false};
+        const auto texts = [&](nb::handle list) {
+          std::vector<std::string> out;
+          for (auto item : list) {
+            if (!nb::isinstance<nb::str>(item)) throw nb::type_error((option.name + " takes texts").c_str());
+            out.push_back(nb::cast<std::string>(item));
+          }
+          return out;
+        };
+        if (nb::isinstance<nb::bool_>(value)) {
+          option.value = nb::cast<bool>(value);
+        } else if (nb::isinstance<nb::int_>(value)) {
+          option.value = nb::cast<int64_t>(value);
+        } else if (nb::isinstance<nb::str>(value)) {
+          option.value = nb::cast<std::string>(value);
+        } else if (nb::isinstance<nb::dict>(value)) {
+          detail::FileOption::Pairs pairs;
+          for (auto [column, type] : nb::borrow<nb::dict>(value)) {
+            if (!nb::isinstance<nb::str>(column) || !nb::isinstance<nb::str>(type))
+              throw nb::type_error((option.name + " maps column names to type names, as in {'price': 'DOUBLE'}").c_str());
+            pairs.emplace_back(nb::cast<std::string>(column), nb::cast<std::string>(type));
+          }
+          option.value = std::move(pairs);
+        } else if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
+          option.value = texts(value);
+        } else {
+          throw nb::type_error((option.name + " takes a bool, an int, a str, a list of str or a dict").c_str());
+        }
+        named.push_back(std::move(option));
+      }
+      auto read = detail::csv::NamedCsvOptions(named, "scan_csv");
+      WithoutGil unlock;
+      return std::make_unique<PyQuery>(ScanCsv(*self.value, paths, std::move(read)), self.value);
+    }, "path"_a, "options"_a,
+       "Scan a CSV file, or several with the same columns, one after another.\n"
+       "The options are those of SQL's read_csv: delim, quote, escape, comment, header, nullstr,\n"
+       "allow_quoted_nulls, types, all_varchar, strict_mode, null_padding, encoding, sample_size and max_line_size.\n"
+       "Each one left out is sniffed. The file is sniffed now; its rows are read when the query runs.")
     .def("scan_vortex", [](PySession& self, nb::handle path,
                           std::optional<std::vector<std::string>> columns) -> std::unique_ptr<PyQuery> {
 #ifdef QUIXOTE_WITH_VORTEX

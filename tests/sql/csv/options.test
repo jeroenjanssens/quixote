@@ -1,0 +1,65 @@
+# read_csv's options by name, and the errors for one that cannot be.
+
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/tab.tsv', sep = '\t', header = true) ORDER BY id
+----
+id int64  name utf8
+1         ada lovelace
+2         alan turing
+3         grace hopper
+
+query
+SELECT id, typeof(id) AS t, score FROM read_csv('tests/fixtures/csv/plain.csv', types = {'id': 'DECIMAL(38, 0)', 'score': 'VARCHAR'}, nullstr = ['NA', '']) ORDER BY id
+----
+id decimal128(38, 0)  t utf8         score utf8
+1                     DECIMAL(38,0)  12.5
+2                     DECIMAL(38,0)  7
+3                     DECIMAL(38,0)  -0.25
+
+# Files one after another: a column gets a type that holds the values of every file.
+query
+SELECT count(*) AS n, typeof(min(score)) AS score FROM read_csv(['tests/fixtures/csv/plain.csv', 'tests/fixtures/csv/semicolon.csv'])
+----
+n int64  score utf8
+6        DOUBLE
+
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', colour = 'red')
+----
+read_csv has no option 'colour'
+
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', delim = ',', delim = ';')
+----
+read_csv gets 'delim' twice
+
+# DuckDB words the error differently.
+skipif duckdb
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', delim = ',,')
+----
+read_csv's delim takes one character
+
+# DuckDB words the error differently.
+skipif duckdb
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', header = 'yes')
+----
+read_csv's header takes TRUE or FALSE
+
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', types = {'id': 'NUMBER'})
+----
+'NUMBER' for column 'id' is not a type
+
+# DuckDB words the error differently.
+skipif duckdb
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', types = {'id': 'INTEGER'})
+----
+cannot read column 'id' as
+
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', sample_size = 0)
+----
+sample_size is a number of rows

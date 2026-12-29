@@ -10,6 +10,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <variant>
 #include <vector>
 
@@ -30,6 +32,10 @@ std::string FoldAscii(std::string_view text);
 bool KnownFileFormat(std::string_view format);
 // Display name of a lower-case format name: "parquet" -> "Parquet".
 std::string FileFormatLabel(std::string_view format);
+// The format of a path in FROM 'path': "csv" or "parquet", by its first bytes, its kind and its extension.
+std::string FormatOfPath(const std::string& path);
+// The function that enables SQL access to a format, such as EnableCsvSql.
+std::string EnableFunctionOf(std::string_view format);
 
 // What a file format learned about files when they were registered, for the first statement that
 // reads them. Only the format knows what is inside. It holds no file open.
@@ -39,9 +45,19 @@ struct OpenedFiles {
 };
 using OpenedFilesMap = std::map<std::pair<std::string, std::vector<std::string>>, std::shared_ptr<const OpenedFiles>>;
 
-// The arguments of read_<format>(path, name => value) that have a name. Only Parquet has some.
+// A named argument of read_csv(...): its lower-case name and its value, which is TRUE or FALSE, a whole number, a
+// text, a list of texts, or a struct of texts such as {'a': 'BIGINT'}.
+struct FileOption {
+  using Pairs = std::vector<std::pair<std::string, std::string>>;
+  std::string name;
+  std::variant<bool, int64_t, std::string, std::vector<std::string>, Pairs> value;
+  auto operator<=>(const FileOption&) const = default;
+};
+
+// The arguments of read_<format>(path, name => value) that have a name.
 struct FileScanOptions {
   bool binary_as_string = false;  // See ParquetScanOptions.
+  std::vector<FileOption> options;  // Of read_csv, in the order given.
   auto operator<=>(const FileScanOptions&) const = default;
 };
 

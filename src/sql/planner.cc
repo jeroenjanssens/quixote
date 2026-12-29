@@ -343,8 +343,8 @@ using detail::KnownFileFormat;
 detail::FileFormatSqlHooks FormatHooks(PlannerState& st, std::string_view format, Position pos) {
   auto hooks = detail::CatalogAccess::Get(st.session)->GetFormatHooks(format);
   if (!hooks.scan) {
-    const auto label = detail::FileFormatLabel(format);
-    Fail(pos, label + " SQL support is not enabled; call Enable" + label + "Sql(session)", ErrorCode::NotImplemented);
+    Fail(pos, detail::FileFormatLabel(format) + " SQL support is not enabled; call " + detail::EnableFunctionOf(format) +
+              "(session)", ErrorCode::NotImplemented);
   }
   return hooks;
 }
@@ -376,8 +376,56 @@ std::span<const ExprAst> PathArguments(const TableRefAst& ref) {
   return std::span(ref.func_args).first(ref.arg_names.empty() ? ref.func_args.size() : named - ref.arg_names.begin());
 }
 
+// read_csv's options, by DuckDB's names. The CSV component checks their values.
+constexpr std::string_view kCsvOptions[] = {"delim", "sep", "quote", "escape", "comment", "header", "nullstr",
+                                            "allow_quoted_nulls", "types", "all_varchar", "strict_mode",
+                                            "null_padding", "encoding", "sample_size", "max_line_size"};
+
+detail::FileOption CsvOption(const TableRefAst& ref, size_t i) {
+  const auto& [written, pos] = ref.arg_names[i];
+  detail::FileOption option{detail::FoldAscii(written), false};
+  if (std::ranges::find(kCsvOptions, option.name) == std::end(kCsvOptions)) {
+    std::string known;
+    for (auto name : kCsvOptions) known += (known.empty() ? "" : ", ") + std::string(name);
+    Fail(pos, "read_csv has no option '" + written + "', only: " + known);
+  }
+  for (size_t j = PathArguments(ref).size(); j < i; ++j)
+    if (detail::FoldAscii(ref.arg_names[j].text) == option.name) Fail(pos, "read_csv gets '" + option.name + "' twice");
+  const auto& value = ref.func_args[i];
+  const auto text = [&](const ExprAst& e) {
+    if (e.kind != ExprKind::String) Fail(e.pos, option.name + " takes texts here, as in 'x'");
+    return e.text;
+  };
+  if (value.kind == ExprKind::Boolean) {
+    option.value = value.flag;
+  } else if (value.kind == ExprKind::String) {
+    option.value = value.text;
+  } else if (value.kind == ExprKind::Number && !value.flag) {
+    option.value = ParseSqlInt64(value.text, value.pos);
+  } else if (value.kind == ExprKind::Unary && value.text == "-" && value.args.size() == 1 &&
+             value.args[0].kind == ExprKind::Number && !value.args[0].flag) {
+    option.value = ParseSqlInt64("-" + value.args[0].text, value.pos);
+  } else if (value.kind == ExprKind::Call && value.text == "__list_literal") {
+    std::vector<std::string> list;
+    for (const auto& item : value.args) list.push_back(text(item));
+    option.value = std::move(list);
+  } else if (value.kind == ExprKind::Call && value.text == "struct_pack") {
+    detail::FileOption::Pairs pairs;
+    for (size_t k = 0; k < value.args.size(); ++k) pairs.emplace_back(value.arg_names[k], text(value.args[k]));
+    option.value = std::move(pairs);
+  } else {
+    Fail(value.pos, option.name + " takes TRUE or FALSE, a number, a text, a list of texts or a struct of texts");
+  }
+  return option;
+}
+
 detail::FileScanOptions OptionsOf(const TableRefAst& ref) {
   detail::FileScanOptions options;
+  if (detail::FoldAscii(ref.name) == "read_csv") {
+    for (size_t i = PathArguments(ref).size(); i < ref.func_args.size(); ++i)
+      options.options.push_back(CsvOption(ref, i));
+    return options;
+  }
   for (size_t i = PathArguments(ref).size(), first = i; i < ref.func_args.size(); ++i) {
     const auto& [name, pos] = ref.arg_names[i];
     if (detail::FoldAscii(name) != "binary_as_string") Fail(pos, "read_parquet has no option '" + name + "', only: binary_as_string");
@@ -1923,7 +1971,7 @@ void CheckTableFunctionSchema(PlannerState& st, const TableRefAst& ref) {
 void RefuseArgumentNames(PlannerState& st, const TableRefAst& ref) {
   if (ref.arg_names.empty()) return;
   const auto fn = detail::FoldAscii(ref.name);
-  if (fn == "read_parquet") return (void)OptionsOf(ref);
+  if (fn == "read_parquet" || fn == "read_csv") return (void)OptionsOf(ref);
   if (fn != "range" && fn != "generate_series" && fn != "unnest" && !(fn.starts_with("read_") && KnownFileFormat(fn.substr(5))))
     FailUnknownTableFunction(st, ref);
   Fail(ref.arg_names.back().pos, "table function '" + fn + "' takes its arguments by position only", ErrorCode::NotImplemented);
@@ -1973,13 +2021,16 @@ Relation PlanSingleTableRef(PlannerState& st, const TableRefAst& ref) {
       RefuseArgumentNames(st, ref);
       if (auto series = PlanSeries(st, ref)) return std::move(*series);
       if (IsUnnest(ref)) return PlanUnnest(st, ref, PlanFromClause(st, nullptr), false);
-      const auto format = fn.starts_with("read_") ? fn.substr(5) : std::string();
+      // FROM 'file' reads CSV or Parquet, as the file says.
+      const auto format = ref.from_path && !ref.func_args.empty() && ref.func_args[0].kind == ExprKind::String
+          ? detail::FormatOfPath(ref.func_args[0].text)
+          : fn.starts_with("read_") ? fn.substr(5) : std::string();
       if (!KnownFileFormat(format)) FailUnknownTableFunction(st, ref);
       const auto hooks = FormatHooks(st, format, ref.pos);
       Query q = ScanFiles(st, hooks, format, ExtractFilePaths(st, ref, format), OptionsOf(ref));
       std::vector<ColumnRef> cols;
       const auto* aliases = ref.column_aliases.empty() ? nullptr : &ref.column_aliases;
-      q = RenameToFresh(st, q, ref.alias.empty() ? fn : ref.alias, cols, aliases);
+      q = RenameToFresh(st, q, ref.alias.empty() ? "read_" + format : ref.alias, cols, aliases);
       return {std::move(q), std::move(cols)};
     }
     case TableRefKind::Join: {
@@ -5802,8 +5853,8 @@ static SqlExecutionResult ExecuteAs(const detail::ActiveStatement& active, Sessi
   if (const auto* cp = std::get_if<CopyAst>(&stmt.body)) {
     auto hooks = cat->GetFormatHooks(cp->format);
     if (!hooks.write) {
-      const auto label = detail::FileFormatLabel(cp->format);
-      Fail(cp->pos, label + " SQL support is not enabled; call Enable" + label + "Sql(session)", ErrorCode::NotImplemented);
+      Fail(cp->pos, detail::FileFormatLabel(cp->format) + " SQL support is not enabled; call " +
+                        detail::EnableFunctionOf(cp->format) + "(session)", ErrorCode::NotImplemented);
     }
     const Query planned = plan([&](PlannerState& st) { return PlanQuery(st, *cp->query).query; });
     check_cancelled();

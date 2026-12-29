@@ -7,8 +7,7 @@ SELECT * FROM 'tests/fixtures/csv/unterminated.csv'
 ----
 the quote that opens on line 3 is never closed
 
-# DuckDB's message words the error differently.
-skipif duckdb
+# The message says where.
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/invalid_utf8.csv'
 ----
@@ -21,8 +20,7 @@ id int64  name utf8
 1         ok
 2         café
 
-# DuckDB's message does not name UTF-16.
-skipif duckdb
+# The message names UTF-16.
 statement error Invalid
 SELECT * FROM 'tests/fixtures/csv/utf16.csv'
 ----
@@ -35,8 +33,7 @@ SELECT * FROM 'tests/fixtures/csv/utf16_no_bom.csv'
 ----
 is UTF-16
 
-# DuckDB's message words the error differently.
-skipif duckdb
+# The message says where.
 statement error Invalid
 SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', max_line_size = 10)
 ----

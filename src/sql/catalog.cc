@@ -15,6 +15,7 @@
 #include "sort.h"
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <unordered_set>
 
@@ -575,12 +576,19 @@ std::unique_ptr<OpenedFilesMap> SessionCatalog::TakeOpened() noexcept {
   return std::move(opened_);
 }
 
-bool KnownFileFormat(std::string_view format) { return format == "parquet" || format == "vortex"; }
+bool KnownFileFormat(std::string_view format) { return format == "parquet" || format == "vortex" || format == "csv"; }
 
 std::string FileFormatLabel(std::string_view format) {
+  if (format == "csv") return "CSV";
   std::string label(format);
   if (!label.empty() && label[0] >= 'a' && label[0] <= 'z') label[0] = static_cast<char>(label[0] - 'a' + 'A');
   return label;
+}
+
+std::string EnableFunctionOf(std::string_view format) {
+  std::string name(format);
+  if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+  return "Enable" + name + "Sql";
 }
 
 namespace {
@@ -787,6 +795,29 @@ void WalkGlob(const std::filesystem::path& start_dir, size_t start_seg, const st
 }
 
 }  // namespace
+
+std::string FormatOfPath(const std::string& path) {
+  const auto csv_extension = [&](std::string_view p) {
+    const auto dot = p.find_last_of("./\\");
+    if (dot == std::string_view::npos || p[dot] != '.') return false;
+    const auto extension = FoldAscii(p.substr(dot));
+    return extension == ".csv" || extension == ".tsv" || extension == ".txt";
+  };
+  if (HasGlob(path)) return csv_extension(path) ? "csv" : "parquet";
+  std::error_code ec;
+  const auto status = std::filesystem::status(path, ec);
+  if (ec || status.type() == std::filesystem::file_type::not_found) return csv_extension(path) ? "csv" : "parquet";
+  if (status.type() == std::filesystem::file_type::directory) return "parquet";
+  // Parquet cannot be read without seeking, so standard input and a named pipe are CSV.
+  if (status.type() != std::filesystem::file_type::regular) return "csv";
+  char magic[4] = {};
+  std::ifstream file(path, std::ios::binary);
+  file.read(magic, sizeof magic);
+  const auto got = file.gcount();
+  if (got == 4 && std::string_view(magic, 4) == "PAR1") return "parquet";
+  if (got >= 2 && magic[0] == '\x1f' && magic[1] == '\x8b') return "csv";  // gzip
+  return csv_extension(path) ? "csv" : "parquet";
+}
 
 std::vector<std::string> CatalogAccess::ExpandFilePath(const std::string& path, std::string_view format,
                                                        const std::function<void()>& check_cancel,

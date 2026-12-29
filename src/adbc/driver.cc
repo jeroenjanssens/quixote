@@ -22,6 +22,7 @@
 #include "sancho/plan.h"
 #include "quixote/adbc.h"
 #include "quixote/interchange.h"
+#include "quixote/csv.h"
 #include "quixote/sql.h"
 #include "sql/ast.h"
 #include "sql/catalog.h"
@@ -1535,6 +1536,7 @@ AdbcStatusCode QxConnectionInit(AdbcConnection* connection, AdbcDatabase* databa
     }
     conn->session = detail::CatalogAccess::NewSession(runtime, limit, catalog);
     conn->query_memory_limit = limit;
+    EnableCsvSql(*conn->session);
 #ifdef QUIXOTE_ADBC_PARQUET
     EnableParquetSql(*conn->session);
 #endif

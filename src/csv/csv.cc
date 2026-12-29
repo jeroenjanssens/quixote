@@ -4,10 +4,13 @@
 #include "quixote/csv.h"
 
 #include "csv/csv_scan.h"
+#include "csv/options.h"
 #include "csv/text.h"
 #include "pipeline.h"
 #include "query.h"
 #include "scan.h"
+#include "sql/ast.h"
+#include "sql/catalog.h"
 #include <quixote/error.h>
 #include <limits>
 #include <string>
@@ -93,6 +96,86 @@ Query FromScan(const Session& session, std::shared_ptr<detail::ScanPlan> scan) {
 }
 
 }  // namespace
+}  // namespace quixote
+
+namespace quixote::detail::csv {
+
+CsvReadOptions NamedCsvOptions(const std::vector<FileOption>& given, std::string_view caller) {
+  CsvReadOptions options;
+  for (const auto& [name, value] : given) {
+    const auto wrong = [&](const std::string& what) -> void { Invalid(std::string(caller) + "'s " + name + " takes " + what); };
+    const auto flag = [&](bool& out) {
+      if (const auto* b = std::get_if<bool>(&value)) out = *b;
+      else wrong("TRUE or FALSE");
+    };
+    const auto character = [&](std::optional<char>& out) {
+      const auto* text = std::get_if<std::string>(&value);
+      if (!text) return wrong("one character, as in ','");
+      // '\t' is a tab, as in DuckDB, since a SQL string has no escapes.
+      if (*text == "\\t") out = '\t';
+      else if (text->size() == 1) out = (*text)[0];
+      else wrong("one character, as in ',', not '" + *text + "'");
+    };
+    const auto number = [&]() -> int64_t {
+      if (const auto* n = std::get_if<int64_t>(&value)) return *n;
+      wrong("a whole number");
+      return 0;
+    };
+    if (name == "delim" || name == "sep") {
+      character(options.delim);
+    } else if (name == "quote") {
+      character(options.quote);
+    } else if (name == "escape") {
+      character(options.escape);
+    } else if (name == "comment") {
+      character(options.comment);
+    } else if (name == "header") {
+      bool header = false;
+      flag(header);
+      options.header = header;
+    } else if (name == "nullstr") {
+      if (const auto* text = std::get_if<std::string>(&value)) options.nullstr = std::vector<std::string>{*text};
+      else if (const auto* list = std::get_if<std::vector<std::string>>(&value)) options.nullstr = *list;
+      else wrong("a text or a list of texts, as in ['NA', '']");
+    } else if (name == "allow_quoted_nulls") {
+      flag(options.allow_quoted_nulls);
+    } else if (name == "types") {
+      const auto* pairs = std::get_if<detail::FileOption::Pairs>(&value);
+      if (!pairs) return wrong("a struct of types by column name, as in {'price': 'DOUBLE'}"), options;
+      for (const auto& [column, type] : *pairs) {
+        try {
+          options.types.emplace_back(column, sql::ParseTypeText(type));
+        } catch (const EngineError&) {
+          Invalid(std::string(caller) + "'s types: '" + type + "' for column '" + column + "' is not a type");
+        }
+      }
+    } else if (name == "all_varchar") {
+      flag(options.all_varchar);
+    } else if (name == "strict_mode") {
+      flag(options.strict_mode);
+    } else if (name == "null_padding") {
+      flag(options.null_padding);
+    } else if (name == "encoding") {
+      if (const auto* text = std::get_if<std::string>(&value)) options.encoding = *text;
+      else wrong("a text, as in 'latin-1'");
+    } else if (name == "sample_size") {
+      options.sample_size = number();
+    } else if (name == "max_line_size") {
+      const int64_t bytes = number();
+      if (bytes <= 0) wrong("a positive number of bytes");
+      options.max_line_size = static_cast<uint64_t>(bytes);
+    } else {
+      Invalid(std::string(caller) + " has no option '" + name + "'; it takes delim, sep, quote, escape, comment, "
+              "header, nullstr, allow_quoted_nulls, types, all_varchar, strict_mode, null_padding, encoding, "
+              "sample_size and max_line_size");
+    }
+  }
+  return options;
+}
+
+}  // namespace quixote::detail::csv
+
+namespace quixote {
 
 Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options) {
   return FromScan(session, detail::csv::MakeCsvScan(detail::csv::CsvInput::Open(path), Internal(options)));
@@ -134,6 +217,16 @@ Query ScanCsv(const Session& session, const std::vector<std::string>& paths, Csv
     query = query ? query->UnionAll(std::move(part)) : std::move(part);
   }
   return *query;
+}
+
+void EnableCsvSql(Session& session) {
+  detail::FileFormatSqlHooks hooks;
+  hooks.scan = [](const Session& s, const std::vector<std::string>& paths, const detail::FileScanOptions& options,
+                  const std::shared_ptr<const detail::OpenedFiles>&) {
+    return ScanCsv(s, paths, detail::csv::NamedCsvOptions(options.options, "read_csv"));
+  };
+  hooks.inspect = [](const Session& s, const std::vector<std::string>& paths) { return ScanCsv(s, paths).schema(); };
+  detail::CatalogAccess::SetFormatHooks(session, "csv", std::move(hooks));
 }
 
 }  // namespace quixote

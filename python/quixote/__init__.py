@@ -28,7 +28,7 @@ __all__ = [
     "Runtime", "Schema", "Session", "SortKey", "Stream", "Type", "TypeId", "WindowFrame", "__version__",
     "close_default_session", "coalesce", "col", "count_rows", "default_runtime", "default_session", "dense_rank",
     "execute", "float32", "from_arrow", "from_polars", "greatest", "groups_between", "if_else", "least", "list_", "lit", "lit_float32", "lit_null", "make_date", "make_time", "make_timestamp", "null_if", "range_between", "rank",
-    "register", "row_number", "rows_between", "scan_parquet", "scan_vortex", "set_default_session", "sql", "struct_",
+    "register", "row_number", "rows_between", "scan_csv", "scan_parquet", "scan_vortex", "set_default_session", "sql", "struct_",
     "tables", "union_all", "unregister",
 ]
 
@@ -214,6 +214,11 @@ def scan_parquet(path: str | os.PathLike[str] | Iterable[str | os.PathLike[str]]
                  columns: Sequence[str] | None = None, binary_as_string: bool = False) -> Query:
     """Scan local Parquet files, directories, or globs on the default Session."""
     return default_session().scan_parquet(path, columns=columns, binary_as_string=binary_as_string)
+
+
+def scan_csv(path: str | os.PathLike[str] | Iterable[str | os.PathLike[str]], **options: object) -> Query:
+    """Scan local CSV files on the default Session, with the options of SQL's read_csv."""
+    return default_session().scan_csv(path, **options)
 
 
 def scan_vortex(path: str | os.PathLike[str] | Iterable[str | os.PathLike[str]], *,

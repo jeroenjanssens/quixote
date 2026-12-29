@@ -148,6 +148,7 @@ BINDING_TESTS = (
     "test_bit_aggregates",
     "test_cancellation",
     "test_capsules",
+    "test_csv",
     "test_date_format",
     "test_ergonomics",
     "test_errors",

@@ -269,6 +269,14 @@ class Parser {
     return stmts;
   }
 
+  // A type written as text, such as 'DECIMAL(10, 2)' in read_csv's types.
+  Type ParseWholeType() {
+    if (AtEof()) Fail({0, text_.get()}, "expected a type");
+    Type type = ParseType();
+    if (!AtEof()) Fail(Peek().pos, "unexpected trailing token in a type: " + Describe(Peek()));
+    return type;
+  }
+
   StatementAst ParseSingle() {
     while (MatchSym(";")) {}
     if (AtEof()) Fail({0, text_.get()}, "empty SQL statement");
@@ -831,6 +839,7 @@ class Parser {
       from->kind = TableRefKind::TableFunc;
       from->pos = p;
       from->name = "read_parquet";
+      from->from_path = true;
       auto arg = Node(ExprKind::String, p);
       arg.text = Advance().text;
       from->func_args.push_back(std::move(arg));
@@ -1522,6 +1531,7 @@ class Parser {
       ref->kind = TableRefKind::TableFunc;
       ref->pos = p;
       ref->name = "read_parquet";
+      ref->from_path = true;
       auto arg = Node(ExprKind::String, p);
       arg.text = Advance().text;
       ref->func_args.push_back(std::move(arg));
@@ -1545,7 +1555,7 @@ class Parser {
       if (!AtSym(")")) {
         do {
           const auto pos = Peek().pos;
-          if (auto name = ParseArgumentName(ref->name == "read_parquet"); !name.empty()) {
+          if (auto name = ParseArgumentName(ref->name == "read_parquet" || ref->name == "read_csv"); !name.empty()) {
             ref->arg_names.resize(ref->func_args.size());
             ref->arg_names.push_back({std::move(name), pos});
           } else if (!ref->arg_names.empty()) {
@@ -2889,6 +2899,12 @@ StatementAst ParseStatement(std::shared_ptr<const SqlText> text, HostAggregateNa
 
 StatementAst ParseStatement(std::string_view sql, HostAggregateNames host_aggregates) {
   return ParseStatement(std::make_shared<const SqlText>(std::string(sql)), std::move(host_aggregates));
+}
+
+Type ParseTypeText(std::string_view text) {
+  auto sql = std::make_shared<const SqlText>(std::string(text));
+  auto tokens = Tokenize(*sql);
+  return Parser(std::move(sql), std::move(tokens), {}).ParseWholeType();
 }
 
 StatementAst ParseAgain(const StatementAst& statement, HostAggregateNames host_aggregates, const LimitValues& limits) {
