@@ -9,7 +9,8 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
 
 Status: proposed 2026-12-29, for the goal in
 [CSV and the command line](../development-goal.md#csv-and-the-command-line).
-This page holds the contracts. The code may change freely behind them.
+Revised after the first adversarial review round. This page holds the
+contracts. The code may change freely behind them.
 
 ## What already exists
 
@@ -19,7 +20,7 @@ for all but `SELECT * RENAME`. What is missing is reading CSV, writing CSV and
 a program. Quixote has no CSV code. A quoted path in `FROM` is read as Parquet,
 and `COPY` writes only Parquet and Vortex.
 
-The engine offers three seams, and this design uses them as they are:
+The design uses three engine seams. Where it needs more from one, it says so:
 
 - A **`ScanPlan`** (`src/scan.h`) gives a query parallel contexts that each
   claim part of the input and return batches with source ordinals. The series
@@ -28,200 +29,316 @@ The engine offers three seams, and this design uses them as they are:
   writes them on one ordered I/O context. The Parquet writer uses it.
 - **`FileFormatSqlHooks`** (`src/sql/catalog.h`) give a format
   `read_<format>(...)`, registered file tables and `COPY ... (FORMAT <format>)`.
+  They carry no options for a format other than Parquet today, so this design
+  extends them (see [SQL](#sql)).
 
 ## Prior work
 
-The design copies decisions from these, and the reasons are given where they
-are used.
-
 - **RFC 4180** defines quoting. Python's `csv` module defines what lenient
-  readers do with what RFC 4180 does not allow, such as a stray quote in an
-  unquoted field. Most CSV in the wild was written by programs that follow one
-  of the two.
-- **HyPer's Instant Loading** (Mühlbauer et al., PVLDB 6(14), 2013) loads CSV
-  at wire speed by splitting the input into chunks that threads parse at once,
-  finding delimiters with SIMD, and deserializing only what is needed.
-- **ParPaRaw** (Stehle and Jacobsen, PVLDB 13(5), 2020) runs the CSV state
-  machine over each chunk from every possible start state at once, and then
-  composes the results in order. The quoted state of every chunk follows
-  exactly, so quoted line breaks need no serial pass and no guess.
-- **Speculative parsing** (Ge et al., SIGMOD 2019) guesses a chunk's start
-  state from field counts and verifies the guess later. It is cheaper than
-  ParPaRaw when the guess is right, and needs a repair path when it is wrong.
+  readers do outside RFC 4180, such as a quote inside an unquoted field.
+- **HyPer's Instant Loading** (Mühlbauer et al., PVLDB 6(14), 2013) splits the
+  input into chunks that threads parse at once, finds delimiters with SIMD, and
+  deserializes only what is needed.
+- **ParPaRaw** (Stehle and Jacobsen, PVLDB 13(5), 2020) runs the parser's state
+  machine over each chunk from every possible start state and composes the
+  results in order. That is exact for any position of a chunk boundary.
+- **Speculative parsing** (Ge et al., SIGMOD 2019) guesses each chunk's start
+  state from the pattern of quotes in a short window, and verifies the guess
+  once the previous chunk is parsed. **DuckDB's parallel reader** is in the
+  same family: each thread finds a likely row start, and the boundaries are
+  verified afterwards. It is the approach to beat.
 - **simdjson** (Langdale and Lemire, VLDB Journal 2019) finds quoted regions
-  with SIMD comparisons and a carry-less multiplication that turns quote bits
-  into a mask. Langdale's `simdcsv` applies it to CSV.
-- **DuckDB's CSV reader** sniffs the dialect and types from samples, reads in
-  parallel, and has options for everything it sniffs. Its behavior is the one
-  most users of a SQL engine expect, and it is the oracle of csv-cli-bench.
-- **Arrow C++** and **Polars** split CSV at line breaks. Arrow falls back to a
-  serial pass when values can hold line breaks, and Polars uses heuristics.
-  Both show what to avoid.
-- **zsv** and **xan** show how far a single-purpose C or Rust parser goes.
-- For gzip, **zlib-ng** (zlib license) and **libdeflate** (MIT) are the fast
-  inflaters, and **rapidgzip** decompresses one gzip stream in parallel.
+  with SIMD comparisons and a carry-less multiplication of the quote bits.
+  Langdale's `simdcsv` applies it to CSV.
+- **Arrow C++** splits at line breaks. With `newlines_in_values` it is right
+  about quoted line breaks but finds chunk boundaries serially, and without it
+  it is wrong. **Polars** also splits at line breaks, with heuristics.
+- **DuckDB's sniffer** finds the dialect and types from samples, and its
+  answers are the oracle of csv-cli-bench and of `tests/sql` in CI.
+- For gzip, **zlib-ng** (zlib license) inflates fast in a stream.
+  **libdeflate** is as fast but takes whole buffers only. **rapidgzip**
+  decompresses one stream in parallel.
 
 ## Reading
 
-### Structure
+### The state machine
 
-The reader splits a file into chunks of a few MiB. A context claims the next
-chunk and runs the tokenizer over it twice: once as if the chunk starts
-outside quotes, and once as if it starts inside. Each run records the row ends
-it finds and the state at the end of the chunk. Chunks are resolved in file
-order: the first starts outside quotes, and each next one starts in the state
-that its predecessor ended in. Only the run with the right start state is kept.
+The tokenizer is one state machine for every dialect it supports. Its states
+are: at the start of a row, at the start of a field, in an unquoted field, in a
+quoted field, after a quote in a quoted field, after an escape in a quoted
+field, after `\r`, and in a comment line. A `"` starts a quoted field only at
+the start of a field. Elsewhere in an unquoted field it is a character, as in
+Python's `csv`. The escape (`""` by default, or a backslash when given)
+applies only in a quoted field. `\n`, `\r\n` and a lone `\r` end a row outside
+quotes.
 
-This is ParPaRaw's exact method, limited to the two states that decide where
-a row ends. It never guesses, so a quoted line break at any place in any chunk
-gives the right rows. The cost of the second run is measured. If it matters,
-the next step is to record both runs in one pass of the SIMD classifier, which
-already has both quote masks, since one is the complement of the other.
+**Text after a closing quote** (`"a"b`) is an error by default, naming the
+line. With `strict=false` the text is appended, as Python does. This is the
+safety net for a wrong escape: with the default `""`, a field `"x\"y"` written
+with backslash escapes fails instead of reading `x\y"`.
 
-The tokenizer treats `"` as the quote and `""` inside quotes as one quote
-character, unless the dialect says otherwise. `\n`, `\r\n` and a lone `\r` all
-end a row. A row can span any number of chunks: a chunk without a row end
-passes its whole length on to the next row.
+### Chunks and their start states
 
-### Dialect
+A chunk boundary is only placed right after a line-terminator byte: after
+`\n`, or after a `\r` that is not followed by `\n` in a file whose rows end in
+`\r`. After such a byte the machine can be in exactly two states, whatever the
+dialect:
 
-The sniffer reads a sample from the start of the file. It chooses:
+- **at the start of a row**, if the byte ended a row, ended a comment line, or
+  followed a closing quote; or
+- **in a quoted field**, if the byte was inside quotes, also after an escape.
 
-- the **delimiter**, among `,`, `;`, tab and `|`, as the one that gives the
-  most rows with the same number of fields, and then the most fields;
-- the **quote**, `"`, and the **escape**: `""` or a backslash;
-- the **header**: the first row is a header unless its values have the types of
-  the column below them while some other row of the sample does not, as in
-  DuckDB;
-- a leading UTF-8 **BOM**, which is removed, and an Excel `sep=;` first line,
-  which sets the delimiter and is skipped.
+No other state can follow a line-terminator byte, so two runs per chunk cover
+every case exactly. This is ParPaRaw's method, with boundaries chosen so that
+two states are all there are. A chunk is extended past its nominal end to the
+next line-terminator byte. A chunk that has none merges with the next one.
 
-Every choice can be given as an option, and an option wins over the sniffer.
+Reading happens in two passes over each chunk:
 
-### Types
+1. **Pass 1, from both states.** A context claims a chunk and runs the
+   machine from each of the two start states. Each run records only its end
+   state, its number of rows, and the first structural error it meets with its
+   offset. The chunk also records its number of `\n` bytes, for line numbers.
+   Pass 1 keeps no index of rows.
+2. **Resolution.** Chunks are resolved in file order. The first starts at a row
+   start, and each next one starts in the state its predecessor's chosen run
+   ended in. Resolving adds up row and line counts, so the first row number and
+   the first line number of every resolved chunk are known. The context that
+   resolves a chunk resolves every following chunk whose pass 1 is done, using
+   atomics only, and wakes the query.
+3. **Pass 2, from the known state.** A context converts a resolved chunk's rows
+   into columns. A row that starts in a chunk belongs to that chunk. If it
+   continues into the next chunk, the converter holds a lease on the head of
+   the next chunk's bytes until the row is done.
 
-Each column gets the narrowest of these types that all of its sampled values
-fit, ignoring NULLs:
+Parsing ahead is bounded: a context runs pass 1 on at most two chunks beyond
+the resolved front, and the chunk at the front is always admitted. A context
+whose chunk is not resolved yet reports `HasToRest` before it takes an ordered
+slot, returns nothing from `NextOrdinal`, and goes on with pass 1 of another
+admitted chunk or waits without holding a CPU worker. The scan overrides
+`KeepsOrderWithin`, because a chunk of short rows holds more rows than the
+pipeline's default order window.
 
-1. `BOOLEAN`: `true` or `false`, in any case.
-2. `BIGINT`: an optional sign and digits that fit 64 bits.
-3. `DOUBLE`: a decimal number with an optional exponent, or `inf`, `nan`.
-4. `DATE`: `YYYY-MM-DD`.
-5. `TIMESTAMP`: a date, `T` or a space, a time with optional fraction, and an
-   optional `Z` or offset. With a zone the type is UTC.
-6. `VARCHAR`: everything else.
+### SIMD
 
-A column without any value in the sample is `VARCHAR`. Quoted values have the
-same types as unquoted ones, because many writers quote every field. Spaces
-around a value are ignored when a typed column parses it, and kept in text.
+The SIMD classifier finds `"`, the delimiter, `\n` and `\r` in 64-byte blocks
+on NEON and AVX2, and computes quote masks with a carry-less multiplication
+(PMULL or PCLMUL). Quote parity equals the state machine only when every quote
+in a block opens a field, closes one, or is doubled inside one. The classifier
+checks that per block and hands any other block to the scalar machine, for
+both runs. A scalar machine handles everything and is the reference. Tests
+check that both agree at every boundary and tail.
 
-The sample is the start of the file and a number of windows spread across
-it. A window starts after a row end that the structure pass found, so it never
-starts inside a quoted field. The sample is a bound on the planning cost, not
-a proof. When a value does not fit the chosen type later, the query fails
-with an error that names the file, line, column and value, and says which
-option fixes it: `types={'column': 'VARCHAR'}` or `all_varchar=true`. The query
-schema is fixed when the query is planned, so the reader cannot widen a type
-after it has delivered rows.
+### Errors
 
-### NULLs and text
+Every error has a row number and a line number, and the first error **in file
+order** wins:
 
-- An unquoted empty field is NULL. A quoted empty field (`""`) is an empty
-  text, and NULL in a typed column.
-- In a column whose other values are typed, `NA`, `N/A`, `NULL`, `null`,
-  `None` and `NaN` (for `DOUBLE`, a NaN) are NULL. Text columns keep them as
-  text. The option `null='...'` replaces the whole list.
-- Text must be valid UTF-8. Invalid UTF-8 is an error with the line number, and
-  `encoding='latin-1'` reads the file as Latin-1. A UTF-16 BOM is an error that
-  says the file is UTF-16.
-- NUL bytes are kept in text.
+- A structural error (an unterminated quote, text after a closing quote, too
+  many fields, a line longer than `max_line_size`) and a conversion error (a
+  value that does not fit its type, invalid UTF-8) are stored with their row
+  number.
+- An error is raised only when every row before it has been read without
+  error. A context that holds an error claims no chunk after it.
+- If the consumer stops before the error's row, as with `LIMIT`, the error is
+  dropped. So `SELECT * FROM 'f.csv' LIMIT 10` succeeds when the first ten
+  rows are good, whatever comes later.
 
-### Ragged rows and stray quotes
+Structural errors are checked for every row, also by `count(*)`. Conversion
+errors are checked only in the columns that the query converts, and only in
+rows that reach conversion. A filter can skip a bad value in a column it does
+not need, as in DuckDB.
 
-- A row with fewer fields than the header is padded with NULLs.
-- A row with more fields is an error with its line number. With
-  `strict=false` the extra fields are dropped.
-- A blank line is skipped.
-- A quote inside an unquoted field (`5" pipe`) is part of the text, and so is
-  text after a closing quote (`"a"b` reads `ab`), as in Python's `csv`.
-- A quote that is still open at the end of the file is an error that names the
-  line where it opened.
-- An empty header name becomes `column<n>`, with `n` its position from 1. A
-  name that comes again gets `_1`, `_2` and so on, as in DuckDB.
-- A header with no rows gives no rows, and its columns are `VARCHAR`. An empty
-  file is an error.
-- `comment='#'` skips lines that start with `#`. Comments are off by default.
+`max_line_size` (64 MiB by default) bounds a row. A stray opening quote that
+would swallow the rest of a file fails at that size, naming the line where the
+quote opened, before memory runs out.
 
-### The scan
+### Input that can be read twice, and input that cannot
 
-The CSV scan is a `ScanPlan`. Each context claims chunks in order and
-returns batches whose ordinals are their first row's number in the file, so a
-query that keeps file order, such as `LIMIT 10` without `ORDER BY`, gets the
-first rows of the file. A context converts only the columns that the
-projection uses. A scan with no columns, as for `count(*)`, runs only the
-structure pass. A filtered scan converts the filter's columns first and the
-others only for rows that pass. When the caller may stop, as with `LIMIT`, the
-scan claims no further chunks once enough rows are delivered.
+A regular uncompressed file is read with the runtime's I/O at any offset.
+Whether `mmap` or `pread` is faster for page-cached files is measured.
 
-Rows are numbered in file order across chunks, which requires that a chunk's
-row count is known before its rows are delivered. Chunks are therefore
-resolved in order, and a context that has parsed a chunk whose predecessor is
-not resolved yet works on its next chunk or waits without holding a CPU
-worker. Resolving is cheap: it reads one state and one count per chunk.
+Standard input, a FIFO, a process substitution, and a gzip file can be read
+only once, from the start. The reader buffers what the sniffer reads and
+replays it, reads the rest in order on one producer, and hands chunks to the
+same passes. Such input is sampled only at its start.
 
-Memory follows the engine's rules: every buffer is charged to the query's
-budget, and a chunk's raw bytes are released once its rows are converted.
-Reading a file uses the runtime's I/O. Whether `mmap` or `pread` is faster for
-page-cached files is measured, not assumed.
+When a query plans a file and when it runs it, the reader checks that the
+file's size, modification time and inode have not changed, and fails if they
+have. A file that grows during a query is an error.
 
 ### Gzip
 
-A file that starts with the gzip magic bytes is inflated in one stream. The
-inflated bytes feed the same chunked parse. Several gzip members in one file
-are read one after another, and each member's CRC and length are checked.
-Which inflater to use is chosen by measurement: the existing DEFLATE decoder
-of the Parquet reader, made to stream, or a vendored zlib-ng or libdeflate.
-Parallel inflation is a later experiment.
+A file that starts with `1f 8b` is gzip, whatever its name. One producer
+context inflates it in order and wakes the contexts that parse. Members are
+read one after another, each member's CRC and length are checked, and zero
+bytes after the last member are ignored. Other bytes there are an error. The
+inflater is chosen by measurement: the Parquet reader's DEFLATE decoder made to
+stream, or a vendored zlib-ng. libdeflate does not stream. When the consumer
+stops, the producer stops.
+
+### Dialect
+
+The sniffer reads the first 1 MiB, or 20,480 rows if those come first:
+
+- **Delimiter**: `,`, `;`, tab or `|`, whichever gives the most rows of an
+  equal number of fields, counted with quotes respected, and then the most
+  fields. On a tie, `,`.
+- **Quote** `"`. **Escape** `""`, unless given, or unless the sample has `\"`
+  inside quoted fields and no `""`.
+- **Header**: given, or sniffed. The first row is a header if every column is
+  text, or if some column of the first row does not fit the type that the rows
+  below give that column. A file with one row is a header without rows.
+- A leading UTF-8 **BOM** is removed. A UTF-16 BOM is an error that says the
+  file is UTF-16. An Excel `sep=;` first line sets the delimiter and is
+  skipped.
+
+An option always wins over the sniffer.
+
+### Types
+
+Each column gets the first of these types that all its sampled values fit,
+NULLs aside. Values never change: a value that a type cannot hold exactly makes
+the column a wider type or text.
+
+| Type | Values |
+|---|---|
+| `BOOLEAN` | `true` or `false`, in any case |
+| `BIGINT` | an optional sign and digits that fit 64 bits, without a leading zero (except `0` itself) |
+| `DECIMAL(38,0)` | such integers that do not fit 64 bits, up to 38 digits |
+| `DOUBLE` | a decimal number with an optional exponent, at most 17 significant digits, with no overflow to infinity and no underflow to zero; `inf`, `-inf` and `nan` in any case |
+| `DATE` | `YYYY-MM-DD` |
+| `TIME` | `HH:MM:SS` with an optional fraction |
+| `TIMESTAMP` | a date, `T` or a space, a time with an optional fraction of up to 6 digits |
+| `TIMESTAMP_NS` | the same, when some fraction has 7 to 9 digits |
+| `TIMESTAMPTZ` | a timestamp with `Z` or an offset in every non-NULL value |
+| `VARCHAR` | anything else, and a column with no value in the sample |
+
+Integers widen to `DECIMAL(38,0)` and then to `DOUBLE` only while every integer
+is exact in the wider type: an integer beyond 2^53 next to a fraction makes the
+column `VARCHAR`. `DATE` widens to `TIMESTAMP`. Zoned and unzoned timestamps
+together are `VARCHAR`. A number with a leading zero, such as `01234`, is text,
+as DuckDB reads it. Quoted values have the same types as unquoted ones.
+Spaces around a value are ignored by a typed column and kept in text.
+
+**The sample** is the sniffer's sample at the start, plus, for a regular
+uncompressed file, up to 32 windows of 64 KiB spread across it. A window's
+start is found speculatively: the reader skips to the next line-terminator
+byte and parses ahead from both start states. A window is used only if exactly
+one of the two gives every row the header's number of fields. Windows only
+**hint** types: they never decide where rows are, and a window that fails the
+check is ignored. Sampling is a bound on planning cost, not a proof. A later
+value that does not fit is an error that names the file, line, column and
+value, and the options that fix it.
+
+### NULLs
+
+- An empty field is NULL. A quoted empty field (`""`) is NULL too, as in
+  DuckDB, Arrow and pandas. `quoted_nulls=false` makes it an empty text.
+- In a typed column, a value of only spaces, and the exact texts `NA`, `N/A`,
+  `NULL`, `null` and `None`, are NULL. They decide no type: a column whose
+  values are `1`, `NA` and `3` is `BIGINT` with a NULL. In a text column they
+  are text. A column of nothing but such tokens is text.
+- `nan` is a `DOUBLE` NaN, never a NULL.
+- `null=[...]` replaces the token list, and `null=[]` turns it off.
+- `types={'col': 'BIGINT'}` keeps the token list for that column.
+  `types={'col': 'VARCHAR'}` makes the tokens text, as in any text column.
+
+### Text
+
+Text must be valid UTF-8, checked per field after pass 2 has its bytes, so a
+character split by a chunk boundary is whole by then. Invalid UTF-8 is an error
+with the line number. `encoding='latin-1'` transcodes each field after it is
+tokenized. NUL bytes are kept.
+
+### Rows and header names
+
+- A row with fewer fields than the header is padded with NULLs.
+- A row with more fields is an error. With `strict=false` the extra fields are
+  dropped.
+- In a file of several columns, a blank line is skipped. In a file of one
+  column, a blank line is a row with a NULL, so a NULL written by the writer
+  reads back.
+- A quote that is still open at the end of the input is an error naming the
+  line where it opened.
+- An empty header name becomes `column<n>`, with `n` its position from 1. A
+  name that comes again gets `_1`, `_2` and so on, as in DuckDB.
+- A header without rows gives no rows, and its columns are `VARCHAR`. An empty
+  file is an error.
+- `comment='#'` skips lines that start with `#`. Comments are off by default.
+- Line numbers count every line of the file, blank lines, comments and quoted
+  line breaks included, from 1.
+
+### The scan
+
+The CSV scan is a `ScanPlan`. A batch's ordinal is its first row's number, so
+a query that keeps file order, such as `LIMIT 10` without `ORDER BY`, gets the
+first rows of the file. A context converts only the columns that the query
+uses. With no columns, as for `count(*)`, pass 2 counts and checks rows without
+building any. A filtered scan converts the filter's columns first and the
+others only for rows that pass. When the caller may stop, the scan claims no
+chunk beyond the rows it needs.
+
+Every buffer is charged to the query's budget. A chunk's bytes are released
+when pass 2 is done with them and no lease from the previous chunk remains.
 
 ## Writing
 
-The CSV writer is a `QuerySink`. Its preparation contexts format batches into
-bytes in parallel, and the ordered I/O context writes them in the query's
-order. No context does per-row work while it holds a lock.
+The CSV writer is a `QuerySink`. Its preparation contexts format batches in
+parallel, and the ordered I/O context writes them in the query's order as they
+come. No context does per-row work while it holds a lock.
 
 - The header is written first, also when the result has no rows.
-- Text is quoted only when it holds the delimiter, a quote, `\r` or `\n`, or
-  starts or ends with a space. A quote in quoted text is doubled.
-- NULL is an empty unquoted field. An empty text is `""`. The two read back
-  as they were written.
-- `DOUBLE` and `REAL` use the shortest form that reads back as the same value
-  (`std::to_chars`): `24.14` stays `24.14`. Infinities are `inf` and `-inf`,
-  and NaN is `nan`.
-- Integers, decimals, booleans (`true`, `false`), dates (`YYYY-MM-DD`), times
-  and timestamps (ISO 8601 with a space, and `+00` for a time zone) are
-  written as Quixote casts them to text.
+- Text is quoted when it holds the delimiter, a quote, `\r` or `\n`, or starts
+  or ends with a space. A quote in quoted text is doubled.
+- NULL is an empty field. An empty text is `""`. In a one-column result a NULL
+  is an empty line.
+- `DOUBLE` and `REAL` use the shortest digits that read back as the same value,
+  with `.0` on an integral value (`7.0`), as Quixote casts them to text. NaN and
+  the infinities are `nan`, `inf` and `-inf`.
+- Integers, decimals, booleans, dates, times and timestamps are written as
+  Quixote casts them to text.
 - A struct, list or map column is an error that names the column.
 
-`COPY ... TO 'file.csv'` chooses CSV by its extension, and
-`(FORMAT CSV, HEADER false, DELIMITER ';')` sets the options. A file is
-written to a temporary name and renamed when the query succeeds, as Parquet
-files are.
+What reads back unchanged: with the schema given to the reader
+(`types={...}`), every column of a type above. Without it, a text that looks
+like a number, date or boolean, or like a NULL token, is read with that type,
+`DECIMAL` reads back as `DOUBLE`, and an empty text reads back as NULL unless
+`quoted_nulls=false`.
 
-## Public interfaces
+A file is written to a temporary name and renamed when the query succeeds, as
+Parquet files are. Standard output, a device or a FIFO is written directly and
+in order, with no temporary file and no buffering of the whole result. The
+code that writes files moves from the Parquet library into the core for this.
 
-- **C++**: `include/quixote/csv.h` declares `ScanCsv(session, path or paths,
+## SQL
+
+- `read_csv(path, delim, header, quote, escape, null, quoted_nulls, types,
+  all_varchar, strict, comment, encoding, sample_size, max_line_size)`.
+- `FileScanOptions` gets the CSV options. They are comparable, because the
+  options are part of the key under which a statement reuses a scan. The
+  `inspect` and `write` hooks take the options, and a registered file table
+  keeps them in its catalog entry.
+- `COPY ... TO 'file.csv' (FORMAT CSV, HEADER true, DELIMITER ',')`.
+- A quoted path in `FROM` chooses its format by its content first: `PAR1` at
+  the start is Parquet, `1f 8b` is gzip (read as CSV), and Vortex's magic is
+  Vortex. Otherwise `.csv`, `.tsv` and `.txt` are CSV (`.tsv` with a tab), and
+  anything else is Parquet, as today. A directory is Parquet, as today. A glob
+  must match files of one format. Looking at the content is I/O, so it happens
+  where the planner opens files, not in the parser.
+- `COPY ... TO 'file.csv'` without `FORMAT` writes CSV. This changes what such
+  a statement did before, which wrote Parquet.
+
+## C++ and Python
+
+- `include/quixote/csv.h` declares `ScanCsv(session, path or paths,
   CsvReadOptions)`, `WriteCsv(query, path or OutputFile, CsvWriteOptions,
-  ExecutionOptions)` and `EnableCsvSql(session)`. The library is `quixote_csv`.
-  It is built by default, has no dependency, and is installed with the SDK.
-- **SQL**: `read_csv(path, delim, header, quote, escape, null, types,
-  all_varchar, strict, comment, encoding, sample_size)`. A quoted path in
-  `FROM` chooses its format by extension: `.csv`, `.tsv`, `.txt` and their
-  `.gz` forms are CSV, and `.parquet` is Parquet. A path with no known
-  extension is Parquet if it starts with `PAR1`, and CSV otherwise. Globs read
-  several files as one table, and their schemas must agree.
-- **Python**: `qe.scan_csv(path, **options)` and `Query.sink_csv(path,
+  ExecutionOptions)` and `EnableCsvSql(session)`. The library is `quixote_csv`,
+  built by default and installed with the SDK. It depends on the core, and on
+  zlib-ng only if measurement chooses it.
+- Python: `qe.scan_csv(path, **options)` and `Query.sink_csv(path,
   **options)`, with the same options as SQL.
-- **ADBC**: CSV is available through SQL.
+- ADBC: through SQL.
 
 ## The command-line program
 
@@ -233,41 +350,70 @@ quixote script.sql
 echo "SELECT 1" | quixote
 ```
 
-- It runs every statement. Each statement that returns rows writes them to
-  stdout as CSV with a header, unless `--format tsv|json|table` says otherwise.
-  `-o file` writes there instead, in the format of its extension.
-- `--threads`, `--memory-limit` and `--spill-dir` set the runtime, and so do
-  `QUIXOTE_THREADS`, `QUIXOTE_MEMORY_LIMIT` and `QUIXOTE_SPILL_DIR`. By
-  default the program uses the host's CPUs (with their affinity and cgroup
-  limits), the host's memory limit, and a private spill directory under
-  `$TMPDIR` that it removes when it exits.
-- An error goes to stderr, and the exit status is 1. A wrong argument exits
-  with 2. When stdout is a closed pipe, the query is cancelled and the program
-  exits with status 0 and no message, as `head` expects.
+- It runs the statements in order. Each statement that returns rows writes
+  them to stdout as CSV with a header. With several such statements, their
+  tables follow one another. A statement that fails stops the program; rows
+  that it wrote before it failed stay written. Other formats are written with
+  `COPY`.
+- `--threads`, `--memory-limit` and `--spill-dir`, and the variables
+  `QUIXOTE_THREADS`, `QUIXOTE_MEMORY_LIMIT` and `QUIXOTE_SPILL_DIR`, set the
+  runtime. By default it uses the host's CPUs, with their affinity and cgroup
+  limits, the host's memory limit, and a spill directory under `$TMPDIR` that
+  is made at the first spill and removed at exit.
+- An error goes to stderr with exit status 1. A wrong argument exits with 2.
+  The program ignores `SIGPIPE`. When stdout is closed (`EPIPE`), the query is
+  cancelled and the program exits with status 0 and no message. Any other
+  write error, such as a full disk, exits with 1. `SIGINT` cancels the query,
+  waits for its work to end, removes the spill directory, and exits with 130.
 - `--version` prints the version, and `--help` the options.
+- On Windows, stdout is set to binary, so rows end in `\n` as on other systems.
 
-The program is one native executable: static on Linux, with the system's
-libc++ on macOS. The wheel puts that executable in its scripts, so it starts
-without Python.
+It is one native executable. On Linux it links the C++ runtime statically and
+glibc dynamically, built against the oldest glibc of the wheels, so that it
+runs where the wheels run and keeps glibc's licence obligations as they are
+for any program. On macOS it uses the system's libc++. The wheel puts the
+executable in its scripts, so it starts without Python.
 
 ### Startup
 
 The budget is 1.0 ms above `/usr/bin/true`. Measured on 2026-12-29 on an
 Apple Silicon Mac, a program linked with the core takes 1.3 ms to load and
 exit, 1.6 ms to answer `SELECT 1` with one worker thread, and 2.1 ms with the
-host's default of 14 threads, against 0.7 ms for `/usr/bin/true`. So:
+host's default of 14 threads, against 0.7 ms for `/usr/bin/true`. Linking CSV
+and Parquet adds code and static initializers (`std::locale` in the vendored
+Thrift headers), so the budget is tight. The plan:
 
-- The thread pool starts its workers when work first needs them, not when the
-  runtime is made. This changes a shared path, so its effect on context
-  switches and on TPC-H and ClickBench is measured before and after.
-- The program does not use iostreams and adds no static initializers.
-- Loading cost is measured as page faults and kept from growing.
+- Measure first: page faults, static initializers, and the time of each step.
+- Do not start worker threads that no query has needed. Either the pool creates
+  all its workers at the first submitted task, keeping the creation error for
+  that task and the way the Linux pool spreads its threads, or a query whose
+  plan has no parallel work runs on the calling thread. Whichever is general
+  and measures better is chosen. It must not depend on the statement being
+  `SELECT 1`. A change to the shared pool is measured on TPC-H and ClickBench
+  before and after.
+- Make the spill directory at the first spill.
+- Remove static initializers and iostreams from the program's path where
+  measurement shows they cost.
 
 ## What is left out
 
-- Writing compressed CSV, reading other compressions than gzip, and reading
-  from URLs.
+- Writing compressed CSV, reading other compressions, reading URLs.
 - Parallel gzip inflation.
 - Widening a type during a query.
-- Dialects with multi-byte delimiters or quotes.
-- A configuration file or an interactive shell for the program.
+- Delimiters or quotes of more than one byte.
+- Other output formats of the program than CSV, and an interactive shell.
+
+## Tests and oracles
+
+| What | Oracle |
+|---|---|
+| Quoting, line endings, BOM, delimiters, embedded line breaks, escaped quotes, short rows | Python's `csv` module, and DuckDB with `all_varchar`, explicit `delim`, `quote`, `escape`, `null_padding` and `allow_quoted_nulls=false` |
+| Types and NULL tokens | The table above. DuckDB where it agrees; `skipif duckdb` with the reason where it does not |
+| Errors and their line numbers | The policy above |
+| Benchmark queries | DuckDB through csv-cli-bench |
+
+Generated tests (`tests/python/test_csv_generated.py`, fixed seeds in pull
+requests and a new one each night) write files with the quirks of the first
+row only, and compare the fields as text. Native tests read every fixture with
+chunks of 64 bytes, starting the chunk search at every byte offset, including
+the Latin-1 and NUL-byte fixtures, and compare with a read in one chunk.
