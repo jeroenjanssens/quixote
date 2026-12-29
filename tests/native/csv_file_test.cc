@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 #if !defined(_WIN32)
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -90,6 +91,26 @@ int main() {
   CHECK(Throws([&] { CsvInput::Open(folder.string()); }));
 
 #if !defined(_WIN32)
+  // A read that cannot open the file says why, and does not call an unchanged file changed.
+  {
+    Write(file, "a,b\n1,2\n");
+    const auto input = CsvInput::Open(file.string());
+    struct rlimit before{};
+    CHECK(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+    struct rlimit none = before;
+    none.rlim_cur = 3;  // Standard input, output and error are open, so no descriptor is left.
+    CHECK(::setrlimit(RLIMIT_NOFILE, &none) == 0);
+    std::string error;
+    try {
+      ReadAt(*input, 0, 4);
+    } catch (const FileError& e) {
+      error = e.what();
+    }
+    CHECK(::setrlimit(RLIMIT_NOFILE, &before) == 0);
+    CHECK(!error.empty() && error.find("changed") == std::string::npos);
+    CHECK(ReadAt(*input, 0, 4) == "a,b\n");
+  }
+
   // A named pipe is read whole, however its writer writes.
   {
     const auto fifo = folder / "pipe.csv";

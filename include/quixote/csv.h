@@ -38,8 +38,10 @@ struct CsvReadOptions {
 // it runs, which the scan checks. A path that cannot be read again, such as /dev/stdin or a named pipe, is read
 // whole now.
 QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options = {});
-// The rows of several files, one after another. All must have the same column names. A column gets the type that
-// holds its values in every file: BIGINT and DOUBLE make DOUBLE, and types that have no common one make VARCHAR.
+// The rows of several files, one after another. All must have the same column names. A column gets the type it
+// would get if the files were one: integers beside fractions make DOUBLE only while a double holds every sampled
+// integer exactly, and VARCHAR otherwise; a file without a value in the column does not count; and a type given in
+// `types` wins in every file.
 QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::vector<std::string>& paths,
                              CsvReadOptions options = {});
 // Enables read_csv(...) and CSV files in FROM on this session.

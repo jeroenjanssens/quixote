@@ -81,7 +81,12 @@ class FileInput final : public CsvInput {
   void Read(uint64_t offset, std::span<char> out) const override {
     // The file at the path is the one that was planned, before and after the read.
     Handle file(OpenPath(path_, GENERIC_READ));
-    if (file.value == INVALID_HANDLE_VALUE) Changed(path_);
+    if (file.value == INVALID_HANDLE_VALUE) {
+      // A path that is gone changed; any other failure, such as no handles left, is the system's own error.
+      const DWORD error = GetLastError();
+      if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) Changed(path_);
+      Fail(path_, error);
+    }
     Version now;
     if (!Describe(file.value, now) || now != version_) Changed(path_);
     while (!out.empty()) {
@@ -143,7 +148,8 @@ class FileInput final : public CsvInput {
   void Read(uint64_t offset, std::span<char> out) const override {
     // The file at the path is the one that was planned, before and after the read.
     Descriptor fd(::open(path_.c_str(), O_RDONLY | O_CLOEXEC));
-    if (fd.value < 0) Changed(path_);
+    // A path that is gone changed; any other failure, such as no descriptors left, is the system's own error.
+    if (fd.value < 0) errno == ENOENT ? Changed(path_) : Fail(path_);
     struct stat stat;
     if (::fstat(fd.value, &stat) < 0 || !(Describe(stat) == version_)) Changed(path_);
     while (!out.empty()) {
