@@ -58,8 +58,12 @@ int main() {
   CHECK(Double("1.7976931348623157e308", number) && number == 1.7976931348623157e308);
   CHECK(Double("4.9e-324", number) && number > 0);
   for (std::string_view bad : {"1e400", "-1e400", "1e-400", "00.5", "01", "01.5", "1e", "e5", ".", "1.2.3", "1,5", "",
-                               "+", "infinity", "0x10", "1e+", " 1"})
+                               "+", "infinity", "0x10", "1e+", " 1", "-nan", "+nan", "+inf"})
     CHECK(!Double(bad, number));
+  CHECK(Double("1e0000003", number) && number == 1000);
+  // A huge exponent that zeros in the digits could cancel, were it cut short.
+  CHECK(!Double("0." + std::string(123455, '0') + "1e1234567", number));
+  CHECK(!Double("1" + std::string(123456, '0') + "e-1234567", number));
   {
     NumberShape shape;
     CHECK(ParseDouble("9007199254740992", number, &shape) && shape.integer && !shape.inexact_integer);
@@ -151,6 +155,10 @@ int main() {
   CHECK(Sniff({"2024-01-02 03:04:05Z", "2024-01-02 03:04:05"}) == CsvType::kVarchar);
   CHECK(Sniff({"2024-01-02 03:04:05Z", "2024-01-02"}) == CsvType::kVarchar);
   CHECK(Sniff({"1", "x"}) == CsvType::kVarchar);
+  CHECK(Sniff({"1500-01-01 00:00:00", "2024-01-02 03:04:05.123456789"}) == CsvType::kVarchar);
+  CHECK(Sniff({"2024-01-02 03:04:05.1234567Z"}) == CsvType::kVarchar);
+  CHECK(Sniff({"03:04:05.1234567"}) == CsvType::kVarchar);
+  CHECK(Sniff({"1.5", "-nan"}) == CsvType::kVarchar);
   CHECK(Sniff({}) == CsvType::kVarchar);
   // The fixture types.csv, column by column.
   CHECK(Sniff({"true", "false", "TRUE"}) == CsvType::kBoolean);

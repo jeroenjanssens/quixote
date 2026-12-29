@@ -2,6 +2,7 @@
 #include "csv/values.h"
 #include "c_locale.h"
 #include "temporal.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -127,11 +128,14 @@ bool ParseDouble(std::string_view text, double& out, NumberShape* shape) {
     negative = body[0] == '-';
     body.remove_prefix(1);
   }
+  // As the table has them: inf, -inf and nan, in any case.
   if (EqualsFolded(body, "inf")) {
+    if (text[0] == '+') return false;
     out = negative ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
     return true;
   }
   if (EqualsFolded(body, "nan")) {
+    if (body.size() != text.size()) return false;
     out = std::numeric_limits<double>::quiet_NaN();
     return true;
   }
@@ -159,8 +163,9 @@ bool ParseDouble(std::string_view text, double& out, NumberShape* shape) {
     bool exp_negative = false;
     if (i < body.size() && (body[i] == '-' || body[i] == '+')) exp_negative = body[i++] == '-';
     const size_t exp_begin = i;
+    // Saturates far beyond any exponent that a field's digits could cancel, so a huge one stays huge.
     while (i < body.size() && IsDigit(body[i])) {
-      if (exp_value < 100000) exp_value = exp_value * 10 + (body[i] - '0');
+      exp_value = std::min<int64_t>(exp_value * 10 + (body[i] - '0'), int64_t{1} << 50);
       ++i;
     }
     if (i == exp_begin) return false;
@@ -314,7 +319,6 @@ void TypeSniffer::Add(std::string_view value) {
     double number;
     NumberShape shape;
     number_ = ParseDouble(value, number, &shape);
-    fraction_ = fraction_ || (number_ && !shape.integer);
     inexact_integer_ = inexact_integer_ || (number_ && shape.inexact_integer);
   }
   int32_t days;

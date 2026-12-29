@@ -76,7 +76,7 @@ class TypeSniffer {
  private:
   bool seen_ = false;
   bool boolean_ = true, bigint_ = true, decimal_ = true, number_ = true;
-  bool fraction_ = false, inexact_integer_ = false;
+  bool inexact_integer_ = false;
   bool date_ = true, time_ = true, stamp_ = true, zoned_ = true, any_zoned_ = false;
   bool nanos_ = false, nanos_fit_ = true;
 };
