@@ -14,6 +14,7 @@
 #include "sql/catalog.h"
 #include <quixote/error.h>
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <string>
 
@@ -170,17 +171,14 @@ CsvReadOptions NamedCsvOptions(const std::vector<FileOption>& given, std::string
 
 namespace quixote {
 
-Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions given) {
-  auto options = Internal(given);
-  options.most_sample_bytes = session.query_memory_limit();
-  return FromScan(session, detail::csv::MakeCsvScan(detail::csv::CsvInput::Open(path), options));
-}
+namespace {
 
-Query ScanCsv(const Session& session, const std::vector<std::string>& paths, CsvReadOptions given) {
+// The rows of files whose directories and globs are expanded already.
+Query ScanExpandedCsv(const Session& session, const std::vector<std::string>& paths, CsvReadOptions given) {
   if (paths.empty()) Invalid("ScanCsv needs at least one path");
-  if (paths.size() == 1) return ScanCsv(session, paths[0], std::move(given));
   auto options = Internal(given);
   options.most_sample_bytes = session.query_memory_limit();
+  if (paths.size() == 1) return FromScan(session, detail::csv::MakeCsvScan(detail::csv::CsvInput::Open(paths[0]), options));
   std::vector<std::shared_ptr<detail::csv::CsvInput>> inputs;
   std::vector<std::shared_ptr<detail::ScanPlan>> scans;
   std::vector<detail::csv::Sniffed> sniffed(paths.size());
@@ -218,13 +216,31 @@ Query ScanCsv(const Session& session, const std::vector<std::string>& paths, Csv
   return detail::UnionAllInOrder(parts);
 }
 
+}  // namespace
+
+Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options) {
+  return ScanCsv(session, std::vector<std::string>{path}, std::move(options));
+}
+
+Query ScanCsv(const Session& session, const std::vector<std::string>& paths, CsvReadOptions options) {
+  if (paths.empty()) Invalid("ScanCsv needs at least one path");
+  std::vector<std::string> expanded;
+  for (const auto& path : paths) {
+    auto files = detail::CatalogAccess::ExpandFilePath(path, "csv");
+    expanded.insert(expanded.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+  }
+  return ScanExpandedCsv(session, expanded, std::move(options));
+}
+
 void EnableCsvSql(Session& session) {
   detail::FileFormatSqlHooks hooks;
   hooks.scan = [](const Session& s, const std::vector<std::string>& paths, const detail::FileScanOptions& options,
                   const std::shared_ptr<const detail::OpenedFiles>&) {
-    return ScanCsv(s, paths, detail::csv::NamedCsvOptions(options.options, "read_csv"));
+    return ScanExpandedCsv(s, paths, detail::csv::NamedCsvOptions(options.options, "read_csv"));
   };
-  hooks.inspect = [](const Session& s, const std::vector<std::string>& paths) { return ScanCsv(s, paths).schema(); };
+  hooks.inspect = [](const Session& s, const std::vector<std::string>& paths) {
+    return ScanExpandedCsv(s, paths, {}).schema();
+  };
   hooks.write = [](const Query& query, const std::string& path, const detail::FileWriteOptions& written,
                    ExecutionOptions execution, const std::function<bool()>& cancelled) {
     CsvWriteOptions options;

@@ -43,9 +43,9 @@ messy files are read.
 | `--memory-limit SIZE` | `QUIXOTE_MEMORY_LIMIT` | 80% of the host's memory |
 | `--spill-dir DIR` | `QUIXOTE_SPILL_DIR` | a folder under `$TMPDIR`, removed at exit |
 
-`SIZE` is a number of bytes or a size such as `512MiB` or `8GB`. A sort, join
-or grouping larger than the memory limit writes temporary files to the spill
-folder. `--version` prints the version, and `--help` the options.
+`SIZE` is a number of bytes or a size such as `512MiB` or `8GB`. A query may
+use a quarter of it, and a sort, join or grouping that needs more writes
+temporary files to the spill folder. `--version` prints the version, and `--help` the options.
 
 ## Exit status
 

@@ -181,6 +181,19 @@ int main() {
                    "has the columns (k, w), but"));
   }
 
+  // A directory gives its .csv files and a glob its matches, sorted by path, as ScanParquet takes them.
+  {
+    std::filesystem::create_directory(folder / "parts");
+    Write("parts/b.csv", "k\n3\n");
+    Write("parts/a.csv", "k\n1\n2\n");
+    Write("parts/c.txt", "k\n9\n");
+    CHECK(Rows(ScanCsv(session, (folder / "parts").string())) == (std::vector<std::string>{"1", "2", "3"}));
+    CHECK(Rows(ScanCsv(session, (folder / "parts" / "*.csv").string())) == (std::vector<std::string>{"1", "2", "3"}));
+    CHECK(Rows(ScanCsv(session, std::vector<std::string>{(folder / "parts" / "c.txt").string(),
+                                                         (folder / "parts" / "[ab].csv").string()})) ==
+          (std::vector<std::string>{"9", "1", "2", "3"}));
+  }
+
   // Broken gzip fails with an error that says so, whatever the encoding: here a header and a block of no valid type.
   {
     const auto gzip = Write("t.csv.gz", std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 10) + "\xff\xff\n");

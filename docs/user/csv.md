@@ -34,8 +34,12 @@ or 1 MiB, and finds out:
 - **The type of each column**: `BOOLEAN`, `BIGINT`, `DECIMAL`, `DOUBLE`, `DATE`,
   `TIME`, `TIMESTAMP` or `VARCHAR`. A value never changes: `01234` stays text,
   and a large integer next to fractions makes the column text rather than lose
-  digits. For a large file, the sample also takes 32 small windows spread across
-  it.
+  digits.
+
+Only the start of the file is sampled. A later value that does not fit its
+column fails the query, with an error that names the line and the option that
+reads it. `sample_size=-1` samples the whole file, and `types=` gives a column its
+type.
 
 Pass an option to decide any of these yourself: `delim=";"` (or `sep`), `quote`,
 `escape`, `header=False`, `types={"zip": "VARCHAR"}` or `all_varchar=True`. An
@@ -65,11 +69,13 @@ A value that does not fit its column, invalid UTF-8, an unclosed quote and a row
 with too many fields fail the query. The message names the file and the line,
 and for a value also the column and the options that would read it. Quixote
 reads the file in parallel but reports the first such error in the file, so the
-same file always fails at the same line.
+same file always fails at the same line, when the query reads every row.
 
 Only the columns and rows a query uses are checked for values. A query that
 skips a bad value, as `SELECT * FROM 'f.csv' LIMIT 10` skips the rows after the
-tenth, does not fail on it. Text must be UTF-8. Read a file of another encoding
+tenth, does not fail on it. With a filter or a join before the `LIMIT`, how far
+Quixote reads before it has enough rows depends on timing, so an error in a later
+row may or may not be reported. The answer is never wrong. Text must be UTF-8. Read a file of another encoding
 with `encoding="latin-1"`.
 
 A row may be at most `max_line_size` bytes long, 64 MiB unless you give
@@ -89,8 +95,11 @@ writer must stay until the query runs, and the query can run only once.
 
 ## Several files
 
-Pass a list, a directory or a glob such as `data/*.csv` to read the files one
-after another. They must have the same column names. A column gets the type it
+Pass a list, a directory or a glob such as `data/*.csv` to `scan_csv`,
+`ScanCsv` or `read_csv` to read the files one after another, sorted by path. A
+directory gives its `.csv` files. In SQL, `FROM 'data/*.csv'` reads a glob as
+CSV, but `FROM 'data/'` reads a directory as Parquet; write `read_csv('data/')`
+for one of CSV files. The files must have the same column names. A column gets the type it
 would get if the files were one file.
 
 Keep a file unchanged while a query over it exists. A query fails if a file it
@@ -109,8 +118,9 @@ A value is quoted only when it has to be. NULL is an empty field and empty text
 is `""`, so both read back as they were. Doubles are written in the shortest
 form that reads back to the same double. A list or struct column is an error.
 
-A query that fails leaves no file, and an existing file is kept unless you pass
-`overwrite=True`. The rows are written in their order as they are ready, so
+A query that fails leaves no new file. `sink_csv` keeps a file that is there
+already unless you pass `overwrite=True`, but `COPY` replaces it unless you write
+`(OVERWRITE false)`. The rows are written in their order as they are ready, so
 `/dev/stdout` and a pipe get them while the query runs.
 
 ## C++

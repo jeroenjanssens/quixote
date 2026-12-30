@@ -650,6 +650,7 @@ measured on TPC-H and ClickBench in its own pull request.
 - Writing compressed CSV, reading other compressions, reading URLs.
 - Parallel gzip inflation.
 - Widening a type during a query.
+- The windows of the type sample: only the start of a file is sampled so far.
 - Delimiters or quotes of more than one byte.
 - Other output formats of the program than CSV, and an interactive shell.
 

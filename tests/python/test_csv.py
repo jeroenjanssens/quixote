@@ -79,6 +79,22 @@ def test_scan_csv_refuses_options_that_cannot_be(tmp_path):
             session.scan_csv(tmp_path / "missing.csv")
 
 
+def test_scan_csv_reads_a_glob_and_a_directory(tmp_path):
+    # As scan_parquet does: a directory gives its .csv files, a glob its matches, both sorted by path.
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    (folder / "b.csv").write_text("k,v\n3,c\n")
+    (folder / "a.csv").write_text("k,v\n1,a\n2,b\n")
+    (folder / "notes.txt").write_text("not a part\n")
+    with make_runtime() as runtime, qe.Session(runtime) as session:
+        for source in (folder, str(folder / "*.csv"), [folder / "a.csv", str(folder / "b*.csv")]):
+            assert table(session.scan_csv(source)).to_pydict() == {"k": [1, 2, 3], "v": ["a", "b", "c"]}
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        with pytest.raises(OSError, match="no .csv files"):
+            session.scan_csv(empty)
+
+
 def test_sql_reads_csv_files(tmp_path):
     path = tmp_path / "t.csv"
     path.write_text("k,v\n1,a\n2,b\n")
