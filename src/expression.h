@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include "quixote/batch.h"
 #include "quixote/expression.h"
@@ -97,6 +98,7 @@ enum class Op {
   Floor,
   Ceil,
   Round,
+  RoundEven,  // as Round, but a number exactly in the middle goes to the even digit
   Trunc,
   Sqrt,
   Power,
@@ -220,6 +222,19 @@ constexpr int64_t kCastTruncates = 4;  // drops the digits that the type does no
 constexpr int64_t kCastOnlyNulls = 8;  // a part of a list, struct or map that has no cast to its type is NULL in every row
 
 inline bool IsLeaf(Op op) { return op <= Op::TypedNull; }
+// Whether the value is a number of digits after the point, to which it rounds. A negative one counts those before it.
+inline bool TakesDigits(Op op) { return op == Op::Round || op == Op::RoundEven || op == Op::Trunc; }
+// The value of an Op::Slice. Without any, its positions are those of SQL: they count from one, and the last is included.
+constexpr int64_t kSliceFromZero = 1;  // they count from zero, and the last is not included
+constexpr int64_t kSliceToEnd = 2;     // there is no last one, and the slice goes on to the end
+// The positions of an Op::Slice as SQL counts them: from one, or from the end if negative, with `last` included. `value`
+// is that of the operation, and `last` that of `first` for a slice of one position.
+inline std::pair<Int128, Int128> SlicePositions(int64_t value, Int128 first, Int128 last) {
+  if (value & kSliceFromZero) first += first >= 0, last -= last < 0;
+  if (value & kSliceToEnd) last = Int128{1} << 100;
+  return {first, last};
+}
+
 inline bool IsDistinctAggregate(Op op) {
   return op == Op::CountDistinct || op == Op::SumDistinct || op == Op::AvgDistinct;
 }
@@ -291,6 +306,7 @@ inline bool CanFailOnARow(Op op) {
     case Op::MakeTime:
     case Op::Abs:
     case Op::Round:
+    case Op::RoundEven:
     case Op::Gcd:
     case Op::Lcm:
     case Op::ShiftLeft:
@@ -397,6 +413,10 @@ struct ExprAccess {
   static Expr MapPack(Expr keys, Expr values) { return Make({.op = Op::MapPack, .left = keys.node_, .right = values.node_}); }
   // The character at a position, as text, or a list of the element there: Slice(position, position).
   static Expr SliceAt(Expr value, Expr position);
+  // The same from position `first` to `last` as in SQL: they count from one, and both are included.
+  static Expr SqlSlice(Expr value, Expr first, Expr last);
+  // Expr::Round, where a number exactly in the middle goes to the even digit.
+  static Expr RoundEven(const Expr& value, int32_t digits) { return Make({Op::RoundEven, {}, digits, Type::Int64, value.node_}); }
   static Expr Assert(Expr condition, std::string message);
   static Expr Unreadable(Type type, std::string message) { return Make({Op::Unreadable, std::move(message), 0, std::move(type)}); }
   static Expr ConcatWs(Expr separator, std::vector<Expr> values);
@@ -566,7 +586,10 @@ struct BoundPlan {
   size_t hidden = 0;
 };
 BoundPlan BindInput(const Schema& schema);
-BoundPlan BindFilter(const BoundPlan& input, const Expr& predicate);
+// Says that `fields` has no `name`. For the second copy of a key, which a join by a shared key does not give, it says what to write.
+[[noreturn]] void ThrowUnknown(std::string message, std::span<const Field> fields, const std::string& name);
+BoundPlan BindFilter(const BoundPlan& input, std::span<const Expr> predicates);
+inline BoundPlan BindFilter(const BoundPlan& input, const Expr& predicate) { return BindFilter(input, std::span(&predicate, 1)); }
 BoundPlan BindSelect(const BoundPlan& input, const std::vector<Expr>& expressions);
 // Whether two bound expressions compute the same value. Membership lists and
 // regular expressions compare by identity, so equal ones can compare unequal.

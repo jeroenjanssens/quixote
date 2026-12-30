@@ -140,6 +140,11 @@ Expr detail::ExprAccess::WithType(const Expr& expr, Type type) {
 Expr detail::ExprAccess::SliceAt(Expr value, Expr position) {
   return Make({Op::Slice, {}, 0, Type::Utf8, value.node_, position.node_});
 }
+Expr detail::ExprAccess::SqlSlice(Expr value, Expr first, Expr last) {
+  ExprNode node{Op::Slice, {}, 0, Type::Utf8, value.node_, first.node_};
+  node.otherwise = last.node_;
+  return Make(std::move(node));
+}
 Expr detail::ExprAccess::InExprs(Expr probe, std::vector<Expr> values) {
   ExprNode node{Op::InExprs, {}, 0, Type::Boolean, probe.node_};
   node.fields.reserve(values.size());
@@ -227,6 +232,7 @@ Expr Expr::ListAgg(std::vector<SortKey> order_by) const {
   return detail::ExprAccess::OrderedAggregate(detail::Op::ListAgg, *this, OrderKeys(order_by));
 }
 Expr Expr::First(std::vector<SortKey> order_by) const {
+  if (order_by.empty()) throw EngineError(ErrorCode::Invalid, "first requires an order, because rows have none of their own; any_value gives any one of the values");
   return detail::ExprAccess::OrderedAggregate(detail::Op::FirstKept, *this, OrderKeys(order_by), "first");
 }
 Expr Expr::Last(std::vector<SortKey> order_by) const {
@@ -659,9 +665,12 @@ Expr Expr::Substr(Expr start, std::optional<Expr> length) const {
   if (length) node.otherwise = length->node_;
   return detail::ExprAccess::Make(std::move(node));
 }
-Expr Expr::Slice(Expr first, std::optional<Expr> last) const {
-  detail::ExprNode node{detail::Op::Slice, {}, 0, Type::Utf8, node_, first.node_};
-  node.otherwise = last ? last->node_ : Lit(int64_t{-1}).node_;
+Expr Expr::SliceRange(int64_t begin, std::optional<int64_t> end) const {
+  return SliceRange(Lit(begin), end ? std::optional(Lit(*end)) : std::nullopt);
+}
+Expr Expr::SliceRange(Expr begin, std::optional<Expr> end) const {
+  detail::ExprNode node{detail::Op::Slice, {}, detail::kSliceFromZero | (end ? 0 : detail::kSliceToEnd), Type::Utf8, node_, begin.node_};
+  if (end) node.otherwise = end->node_;
   return detail::ExprAccess::Make(std::move(node));
 }
 Expr Expr::Left(Expr count) const {
@@ -1029,7 +1038,7 @@ Binding Bind(const ExprNode& node, const BoundPlan& input, bool reduction,
     for (std::size_t i = 0; i < input.schema.fields.size() - input.hidden; ++i) {
       if (input.schema.fields[i].name == node.name) return {input.values[i], input.schema.fields[i]};
     }
-    throw EngineError(ErrorCode::Invalid, "unknown field: " + node.name);
+    ThrowUnknown("unknown field: ", std::span(input.schema.fields).first(input.schema.fields.size() - input.hidden), node.name);
   }
   if (node.op == Op::Alias) {
     auto bound = Bind(*node.left, input, reduction, extract);
@@ -1306,6 +1315,7 @@ Binding Bind(const ExprNode& node, const BoundPlan& input, bool reduction,
   }();
   if (node.op == Op::Slice && left.field.type.is_list()) return [&]() QUIXOTE_OWN_FRAME -> Binding {
     result->left = left.expr;
+    result->value = node.value;
     result->type = left.field.type;
     result->nullable = left.field.nullable;
     auto name = "slice(" + left.field.name;
@@ -1322,6 +1332,8 @@ Binding Bind(const ExprNode& node, const BoundPlan& input, bool reduction,
   }();
   if (node.op == Op::ListLength || node.op == Op::ListElement || (node.op >= Op::ListContains && node.op <= Op::ListAny))
     return [&]() QUIXOTE_OWN_FRAME -> Binding {
+    if (node.op == Op::ListElement && left.field.type.is_text())
+      throw EngineError(ErrorCode::Type, "one position gives an element of a list. For a character of a text take a part of it, such as name[0:1]");
     if (!left.field.type.is_list() && !(node.op == Op::ListLength && left.field.type.has_list_offsets())) throw EngineError(ErrorCode::Type, "list expression requires a list");
     result->left = left.expr;
     result->value = node.value;
@@ -1603,13 +1615,13 @@ Binding Bind(const ExprNode& node, const BoundPlan& input, bool reduction,
     std::string name;
     switch (node.op) {
       case Op::Year: name = "year"; break;
-      case Op::Abs: case Op::Floor: case Op::Ceil: case Op::Round: case Op::Trunc: {
+      case Op::Abs: case Op::Floor: case Op::Ceil: case Op::Round: case Op::RoundEven: case Op::Trunc: {
         name = node.op == Op::Abs ? "abs" : node.op == Op::Floor ? "floor" : node.op == Op::Ceil ? "ceil" :
-               node.op == Op::Round ? "round" : "trunc";
+               node.op == Op::Round ? "round" : node.op == Op::RoundEven ? "round_even" : "trunc";
         if (!Numeric(type)) throw EngineError(ErrorCode::Type, name + " requires numeric input");
         result->type = type;
         if (node.op != Op::Abs && type.id() == TypeId::Decimal128) {
-          int scale = (node.op == Op::Round || node.op == Op::Trunc) ? std::clamp<int>(node.value, 0, type.scale()) : 0;
+          int scale = TakesDigits(node.op) ? std::clamp<int>(node.value, 0, type.scale()) : 0;
           result->type = Type::Decimal128(type.precision(), scale);
         }
         break;
@@ -1887,7 +1899,7 @@ Binding Bind(const ExprNode& node, const BoundPlan& input, bool reduction,
       arguments += ", " + right.field.name;
       if (node.op == Op::LikeExpr && !node.name.empty()) arguments += ", '" + LiteralName(node.name) + "'";
       if (node.op == Op::RegexpReplace && node.value) arguments += ", true";
-    } else if (node.op == Op::Round || node.op == Op::Trunc || node.op == Op::TimeBucket) {
+    } else if (TakesDigits(node.op) || node.op == Op::TimeBucket) {
       arguments += ", " + std::to_string(node.value);
     } else if (node.op == Op::DateTrunc) {
       arguments += ", '" + node.name + "'";
@@ -1916,7 +1928,7 @@ Binding Bind(const ExprNode& node, const BoundPlan& input, bool reduction,
       arguments += ", " + other.field.name;
     }
     // Whole numbers have no digits behind the point.
-    if (type.integer_bits() && (node.op == Op::Floor || node.op == Op::Ceil || ((node.op == Op::Round || node.op == Op::Trunc) && node.value >= 0)))
+    if (type.integer_bits() && (node.op == Op::Floor || node.op == Op::Ceil || (TakesDigits(node.op) && node.value >= 0)))
       return {left.expr, {name + "(" + arguments + ")", type, left.field.nullable}};
     return {result, {name + "(" + arguments + ")", result->type, result->nullable}};
   }();
@@ -2226,12 +2238,14 @@ static bool NeedsStage(const BoundPlan& input) {
          std::ranges::any_of(input.values, [](const auto& value) { return value->op == Op::EncodeKey || value->op == Op::DecodeKey || value->op == Op::SeriesParts; });
 }
 
-BoundPlan BindFilter(const BoundPlan& input, const Expr& predicate) {
-  if (NeedsStage(input)) return BindFilter(StageInput(input), predicate);
-  auto binding = Bind(ExprAccess::Get(predicate), input, false);
-  if (binding.field.type != Type::Boolean) throw EngineError(ErrorCode::Type, "filter requires a boolean expression");
+BoundPlan BindFilter(const BoundPlan& input, std::span<const Expr> predicates) {
+  if (NeedsStage(input)) return BindFilter(StageInput(input), predicates);
   auto plan = input;
-  plan.predicates.push_back(std::move(binding.expr));
+  for (const auto& predicate : predicates) {
+    auto binding = Bind(ExprAccess::Get(predicate), input, false);
+    if (binding.field.type != Type::Boolean) throw EngineError(ErrorCode::Type, "filter requires a boolean expression");
+    plan.predicates.push_back(std::move(binding.expr));
+  }
   return plan;
 }
 
@@ -2408,7 +2422,7 @@ bool OperatorCanFail(const BoundExpr& e, Overflow overflow) {
     case Op::Abs:
       return !e.type.is_floating() &&
              !(e.type.integer_bits() && PossibleRange(*e.left).first > IntegerRange(e.type).first);
-    case Op::Round: return !e.type.is_floating();  // of a whole number, to tens or more
+    case Op::Round: case Op::RoundEven: return !e.type.is_floating();  // of a whole number, to tens or more
     case Op::Cast: {
       const auto from = e.left->type;
       if (from.id() == TypeId::Decimal128) return !e.type.is_floating();
@@ -2669,6 +2683,17 @@ static std::shared_ptr<const BoundExpr> CountsAllRows(std::shared_ptr<const Boun
   return rows;
 }
 
+void ThrowUnknown(std::string message, std::span<const Field> fields, const std::string& name) {
+  message += name;
+  constexpr std::string_view kSuffix = "_right";
+  if (name.ends_with(kSuffix)) {
+    const auto key = name.substr(0, name.size() - kSuffix.size());
+    if (std::ranges::find(fields, key, &Field::name) != fields.end())
+      message += ". A key that both sides of a join share is one column: write " + key + ". To keep both, give the keys of each side, in Python with left_on and right_on";
+  }
+  throw EngineError(ErrorCode::Invalid, std::move(message));
+}
+
 BoundPlan BindSelect(const BoundPlan& input, const std::vector<Expr>& expressions) {
   const PlanWorkAllowance allowance(expressions.size());
   if (std::ranges::any_of(expressions, CallsHost)) return BindHostGroups(input, {}, expressions);
@@ -2696,7 +2721,7 @@ BoundPlan BindSelect(const BoundPlan& input, const std::vector<Expr>& expression
       auto column = std::ranges::find(next, columns.end(), named.name, &Field::name);
       if (column == columns.end()) {
         column = std::ranges::find(columns.begin(), next, named.name, &Field::name);
-        if (column == next) throw EngineError(ErrorCode::Invalid, "unknown field: " + named.name);
+        if (column == next) ThrowUnknown("unknown field: ", columns, named.name);
       }
       binding = {input.values[column - columns.begin()], *column};
       binding.field.name = node.name;
@@ -3317,7 +3342,7 @@ size_t WindowValueColumn(BoundPlan& projected, const Binding& value) { return Pr
 namespace {
 size_t SortColumn(const Schema& schema, const std::string& name) {
   const auto it = std::ranges::find(schema.fields, name, &Field::name);
-  if (it == schema.fields.end()) throw EngineError(ErrorCode::Invalid, "unknown field: " + name);
+  if (it == schema.fields.end()) ThrowUnknown("unknown field: ", schema.fields, name);
   return static_cast<size_t>(it - schema.fields.begin());
 }
 

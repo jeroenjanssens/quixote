@@ -10,6 +10,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -17,6 +18,7 @@
 #include "running.h"
 #include "runtime_factory.h"
 #include "sort.h"
+#include "sql/cardinality.h"
 #ifndef _WIN32
 #include <csignal>
 #include <cstdlib>
@@ -583,6 +585,16 @@ void TestLastWords() {
   }, nothing, SIGABRT);
   Expect(crash == "\nThese tests had not ended:\n  a.test:0\n  folder/b.test:0\n  c.test:120\n", "three running tests", {0, crash, ""});
 
+  // Another thread that writes all the time does not get between the names.
+  const auto noise = InProcess([] {
+    const sqltest::Running a("a.test"), b("folder/b.test");
+    std::atomic<bool> writes = false;
+    std::thread([&] { while (write(STDOUT_FILENO, ".", 1) == 1) writes = true; }).detach();
+    while (!writes) std::this_thread::yield();
+    std::abort();
+  }, nothing, SIGABRT);
+  Expect(Contains(noise, "\nThese tests had not ended:\n  a.test:0\n  folder/b.test:0\n"), "the names in one piece", {0, noise.substr(noise.size() - std::min<std::size_t>(noise.size(), 500)), ""});
+
   // Two files that would run for hours, and one that ends.
   const std::string slow = "query\nSELECT 1 AS x\n----\nx int64\n1\n\nquery\nSELECT count(*) AS n FROM range(1000000000000) AS r(i) WHERE i % 7 = 3\n----\nn int64\n1\n";
   const Words files{Write("hang/one.test", slow), Write("hang/quick.test", "query\nSELECT 1 AS x\n----\nx int64\n1\n"), Write("hang/two.test", slow)};
@@ -602,14 +614,15 @@ void TestStress() {
   auto& rows = quixote::detail::RowsPerContext();
   auto& heaps = quixote::detail::HeapsBytes();
   auto& steps = quixote::detail::sort_step_rows;
-  const auto usual = rows.load(), usual_heaps = heaps.load();
+  auto& look = quixote::sql::RowsWorthALook();
+  const auto usual = rows.load(), usual_heaps = heaps.load(), usual_look = look.load();
   const auto usual_steps = steps;
   const auto path = Write("stress.test", "query\nSELECT 1::BIGINT AS x\n----\nx int64\n1\n");
   Call({path});
-  CHECK(usual > 1 && rows == usual && usual_heaps > 1 && heaps == usual_heaps && steps.output == usual_steps.output);
+  CHECK(usual > 1 && rows == usual && usual_heaps > 1 && heaps == usual_heaps && steps.output == usual_steps.output && usual_look > 1 && look == usual_look);
   const auto outcome = Call({"--stress", path});
-  Expect(outcome.code == 0 && rows == 1 && heaps == 1 && steps.output < usual_steps.output && Contains(outcome.out, "with --stress"), "small limits only with --stress", outcome);
-  rows = usual, heaps = usual_heaps, steps = usual_steps;
+  Expect(outcome.code == 0 && rows == 1 && heaps == 1 && look == 1 && steps.output < usual_steps.output && Contains(outcome.out, "with --stress"), "small limits only with --stress", outcome);
+  rows = usual, heaps = usual_heaps, look = usual_look, steps = usual_steps;
 }
 
 // A query with little memory is right, or says that it needs more. Everything else is a failure.

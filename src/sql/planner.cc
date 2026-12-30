@@ -1237,6 +1237,15 @@ Expr BindCondition(PlannerState& st, const ExprAst& ast, const std::vector<Colum
   return CoerceTo(st, BindExpr(st, ast, columns, nullptr, nullptr, Type::Boolean), Type::Boolean, ast.pos).expr;
 }
 
+// Filters `rel` by conditions without subqueries. A semi join can have settled all of a written one, and then TRUE is left. A
+// filter for that would copy each row.
+void KeepRowsWhere(PlannerState& st, Relation& rel, const std::vector<ExprAst>& conditions) {
+  std::vector<Expr> bound;
+  for (const auto& p : conditions)
+    if (p.kind != ExprKind::Boolean || !p.flag) bound.push_back(BindCondition(st, p, rel.columns));
+  if (!bound.empty()) rel.query = detail::QueryAccess::Filter(rel.query, std::move(bound));
+}
+
 // Plan a contiguous inner/comma join region with single-table pushdown, OR factor
 // extraction, selective uncorrelated IN pushdown, and cost-based DPccp join ordering.
 Relation PlanInnerRegion(PlannerState& st, std::vector<Relation> leaves,
@@ -1264,20 +1273,24 @@ Relation PlanInnerRegion(PlannerState& st, std::vector<Relation> leaves,
     }
     multi.push_back(std::move(info));
   };
+  std::vector<std::vector<Expr>> on_leaf(leaves.size());
   for (const auto& p : preds) {
     if (ContainsSubquery(p)) { subquery_preds.push_back(p); continue; }
     std::set<size_t> deps;
     CollectLeafDeps(p, leaves, deps);
-    if (deps.size() == 1) {
-      const size_t idx = *deps.begin();
-      plan_with_waiting(idx);
-      auto pb = CoerceTo(st, BindExpr(st, p, leaves[idx].columns, nullptr, nullptr, Type::Boolean), Type::Boolean, p.pos);
-      leaves[idx].query = leaves[idx].query.Filter(std::move(pb.expr));
-    } else if (deps.empty()) {
+    if (deps.size() <= 1) {
       // Constant predicate -> apply to leaf 0.
-      plan_with_waiting(0);
-      auto pb = CoerceTo(st, BindExpr(st, p, leaves[0].columns, nullptr, nullptr, Type::Boolean), Type::Boolean, p.pos);
-      leaves[0].query = leaves[0].query.Filter(std::move(pb.expr));
+      const size_t idx = deps.empty() ? 0 : *deps.begin();
+      plan_with_waiting(idx);
+      on_leaf[idx].push_back(BindCondition(st, p, leaves[idx].columns));
+      // If it is not true, none of the other tables has to be read either.
+      const auto& bound = detail::ExprAccess::Get(on_leaf[idx].back());
+      if (deps.empty() && (bound.op == detail::Op::TypedNull || (bound.op == detail::Op::Literal && !bound.value))) {
+        for (size_t i = 1; i < leaves.size(); ++i) {
+          plan_with_waiting(i);
+          on_leaf[i].push_back(on_leaf[idx].back());
+        }
+      }
     } else {
       // Extract common equalities across OR arms as join-key candidates; defer per-leaf
       // OR factor pushdown until after checking all multi-leaf predicates for errors.
@@ -1291,6 +1304,8 @@ Relation PlanInnerRegion(PlannerState& st, std::vector<Relation> leaves,
       add_multi(p, std::move(deps), false);
     }
   }
+  for (size_t i = 0; i < leaves.size(); ++i)
+    if (!on_leaf[i].empty()) leaves[i].query = detail::QueryAccess::Filter(leaves[i].query, std::move(on_leaf[i]));
   JoinByKeysWithNulls(multi, leaves);
 
   // Check once whether any multi-leaf join predicate can throw (syntactically or via
@@ -1639,7 +1654,7 @@ Relation PlanInnerJoins(PlannerState& st, std::vector<Relation> leaves, std::vec
   JoinInputs source{.inputs = leaves, .on = on};
   std::vector<ExprAst> leftover;
   Relation out = PlanInnerRegion(st, std::move(leaves), std::move(on), leftover);
-  for (const auto& p : leftover) out.query = out.query.Filter(BindCondition(st, p, out.columns));
+  KeepRowsWhere(st, out, leftover);
   source.joined = out.query;
   out.inputs = std::make_shared<const JoinInputs>(std::move(source));
   return out;
@@ -1859,7 +1874,7 @@ Relation PlanPlaced(PlannerState& st, const Relation& rel, PlacedConditions plac
   Relation out = source.type ? PlanJoin(st, std::move(source))
                              : PlanInnerJoins(st, std::move(source.inputs), std::move(source.on));
   KeepNames(out.columns, rel.columns);
-  for (const auto& p : above) out.query = out.query.Filter(BindCondition(st, p, out.columns));
+  KeepRowsWhere(st, out, above);
   return out;
 }
 
@@ -1880,12 +1895,50 @@ Relation FilterRelation(PlannerState& st, Relation rel, std::vector<ExprAst> pre
     }
     preds = std::move(above);
   }
-  for (const auto& p : preds) rel.query = rel.query.Filter(BindCondition(st, p, rel.columns));
+  KeepRowsWhere(st, rel, preds);
   return rel;
 }
 
 Relation PlanWithConditions(PlannerState& st, const Relation& rel, WaitingConditions conditions) {
   return PlanPlaced(st, rel, PlaceConditions(st, rel, std::move(conditions.on_it), conditions.later));
+}
+
+// Inner joins that were planned before the tables beside them, as those of a LATERAL subquery that reads nothing of the tables
+// before it. The conditions on them alone go into them. No condition may see a row that it did not see before, so nothing goes in
+// that can fail, or if something in them can fail. After that they stay closed: their tables cannot be ordered with the others.
+void FilterInnerJoins(PlannerState& st, std::vector<Relation>& leaves, size_t leaf, std::vector<ExprAst>& preds) {
+  auto& rel = leaves[leaf];
+  if (JoinsCanFail(st, rel)) return;
+  std::vector<ExprAst> own, rest;
+  for (auto& p : preds) {
+    std::set<size_t> deps;
+    if (!ContainsSubquery(p)) CollectLeafDeps(p, leaves, deps);
+    const bool goes_in = deps.size() == 1 && deps.contains(leaf) && !CanFail(st, p, rel.columns);
+    if (goes_in) SettleOnNames(st, p, {{rel.query, rel.columns}}, {0});
+    (goes_in ? own : rest).push_back(std::move(p));
+  }
+  preds = std::move(rest);
+  if (own.empty()) return;
+  rel = FilterRelation(st, std::move(rel), std::move(own));
+  rel.inputs = nullptr;
+}
+
+// Whether the tables of the inner joins in `leaf` have to join the others, so that all of them get a good order. That needs a
+// condition between them, and none in all of these joins that can fail: in another order, it could see rows that it does not see now.
+bool OrderWithOthers(PlannerState& st, const std::vector<Relation>& leaves, size_t leaf, const std::vector<ExprAst>& preds) {
+  if (leaves.size() - 1 + leaves[leaf].inputs->inputs.size() > kMostTablesBesideLateral) return false;
+  std::vector<ColumnRef> columns;
+  for (const auto& l : leaves) columns.insert(columns.end(), l.columns.begin(), l.columns.end());
+  bool connected = false;
+  for (const auto& p : preds) {
+    if (ContainsSubquery(p)) return false;
+    std::set<size_t> deps;
+    CollectLeafDeps(p, leaves, deps);
+    // One on another table alone is tested on all of its rows in any order.
+    if (CanFail(st, p, columns) && (deps.size() != 1 || deps.contains(leaf))) return false;
+    connected = connected || (deps.size() > 1 && deps.contains(leaf));
+  }
+  return connected && std::ranges::none_of(leaves, [&](const Relation& l) { return JoinsCanFail(st, l); });
 }
 
 // The outer joins among tables that inner joins connect. Each gets the conditions on it alone, which are
@@ -1896,6 +1949,18 @@ std::vector<std::optional<WaitingConditions>> OpenOuterJoins(PlannerState& st, s
   std::vector<std::optional<WaitingConditions>> waiting;
   for (size_t i = 0; i < leaves.size();) {
     if (const auto* joins = InputsOf(leaves[i]); st.inferred_params || !joins || !joins->type) {
+      if (!st.inferred_params && joins) {
+        if (OrderWithOthers(st, leaves, i, preds)) {
+          const Relation rel = leaves[i];
+          auto inputs = joins->inputs;  // They can have other names for these columns.
+          for (auto& input : inputs) KeepNames(input.columns, rel.columns);
+          preds.insert(preds.begin(), joins->on.begin(), joins->on.end());
+          const auto at = leaves.erase(leaves.begin() + static_cast<std::ptrdiff_t>(i));
+          leaves.insert(at, std::make_move_iterator(inputs.begin()), std::make_move_iterator(inputs.end()));
+          continue;
+        }
+        FilterInnerJoins(st, leaves, i, preds);
+      }
       waiting.emplace_back();
       ++i;
       continue;
@@ -1983,14 +2048,6 @@ void RefuseArgumentNames(PlannerState& st, const TableRefAst& ref) {
 
 namespace {
 
-// Filters `rel` by a condition without subqueries. A semi join can have settled all of the written one, and then TRUE is
-// left. A filter for that would copy each row.
-void KeepRowsWhere(PlannerState& st, Relation& rel, const ExprAst& condition) {
-  if (condition.kind == ExprKind::Boolean && condition.flag) return;
-  auto bound = CoerceTo(st, BindExpr(st, condition, rel.columns, nullptr, nullptr, Type::Boolean), Type::Boolean, condition.pos);
-  rel.query = rel.query.Filter(std::move(bound.expr));
-}
-
 Relation PlanSingleTableRef(PlannerState& st, const TableRefAst& ref) {
   detail::CheckStack(ref.nesting);
   switch (ref.kind) {
@@ -2046,7 +2103,7 @@ Relation PlanSingleTableRef(PlannerState& st, const TableRefAst& ref) {
         Relation rel = PlanInnerRegion(st, std::move(leaves), std::move(preds), leftover);
         for (const auto& p : leftover) {
           ExprAst rw = DecorrelatePredicate(st, rel, p, true);
-          KeepRowsWhere(st, rel, rw);
+          KeepRowsWhere(st, rel, {rw});
         }
         return rel;
       }
@@ -2069,18 +2126,47 @@ std::vector<ExprAst> Conjuncts(const ExprAst& pred) {
   return out;
 }
 
+bool CanFail(PlannerState& st, const ExprAst& condition, const std::vector<ColumnRef>& columns) {
+  return !IsNonThrowingBound(columns, BindCondition(st, condition, columns));
+}
+
+size_t TablesToOrder(const Relation& rel) {
+  detail::CheckStack();
+  const auto* joins = InputsOf(rel);
+  if (!joins || joins->type) return 1;
+  size_t tables = 0;
+  for (const auto& input : joins->inputs) tables += TablesToOrder(input);
+  return tables;
+}
+
+bool JoinsCanFail(PlannerState& st, const Relation& rel) {
+  detail::CheckStack();
+  const auto* joins = InputsOf(rel);
+  if (!joins) return false;
+  std::vector<ColumnRef> columns;
+  for (const auto& input : joins->inputs) columns.insert(columns.end(), input.columns.begin(), input.columns.end());
+  return std::ranges::any_of(joins->on, [&](const ExprAst& p) { return CanFail(st, p, columns); }) ||
+         std::ranges::any_of(joins->using_columns, [&](const std::string& name) {  // One of the two is cast.
+           return ResolveColumn(joins->inputs[0].columns, "", name, joins->pos)->type !=
+                  ResolveColumn(joins->inputs[1].columns, "", name, joins->pos)->type;
+         }) ||
+         std::ranges::any_of(joins->inputs, [&](const Relation& input) { return JoinsCanFail(st, input); });
+}
+
 // Filters `rel` by WHERE, HAVING or QUALIFY conjuncts. Conjuncts without subqueries run first, so a
 // decorrelated scalar subquery only sees (and checks cardinality for) surviving rows.
 void ApplyConjuncts(PlannerState& st, Relation& rel, std::vector<ExprAst> preds) {
-  std::stable_partition(preds.begin(), preds.end(), [](const ExprAst& p) { return !ContainsSubquery(p); });
-  for (const auto& p : preds) {
-    ExprAst rw = DecorrelatePredicate(st, rel, p, true);
-    KeepRowsWhere(st, rel, rw);
+  std::vector<ExprAst> plain, subqueries;
+  for (auto& p : preds) (ContainsSubquery(p) ? subqueries : plain).push_back(std::move(p));
+  KeepRowsWhere(st, rel, plain);
+  for (const auto& p : subqueries) {
+    auto rewritten = DecorrelatePredicate(st, rel, p, true);
+    KeepRowsWhere(st, rel, {std::move(rewritten)});
   }
 }
 
 // Plans FROM with the WHERE conjuncts that `where` returns for the columns FROM provides.
-Relation PlanFromWhere(PlannerState& st, const TableRefAst& from, const WhereConjuncts& where) {
+Relation PlanFromWhere(PlannerState& st, const TableRefAst& from, const WhereConjuncts& where, bool remember_joins) {
   if (IsLateralJoin(from)) return PlanLateralJoin(st, from, where);
   if (!IsContiguousInnerJoinTree(from)) {
     Relation r = PlanSingleTableRef(st, from);
@@ -2096,6 +2182,7 @@ Relation PlanFromWhere(PlannerState& st, const TableRefAst& from, const WhereCon
   std::vector<ColumnRef> columns;
   for (const auto& leaf : leaves) columns.insert(columns.end(), leaf.columns.begin(), leaf.columns.end());
   for (auto& p : where(columns)) region_preds.push_back(std::move(p));
+  if (remember_joins && std::ranges::none_of(region_preds, ContainsSubquery)) return PlanInnerJoins(st, std::move(leaves), std::move(region_preds));
   Relation r = PlanInnerRegion(st, std::move(leaves), std::move(region_preds), leftover);
   ApplyConjuncts(st, r, std::move(leftover));
   return r;

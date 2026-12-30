@@ -8,7 +8,7 @@ generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
 # CSV and the command line
 
 Status: proposed 2026-12-29, for the goal in
-[CSV and the command line](../development-goal.md#csv-and-the-command-line).
+[CSV and the command line](https://github.com/jeroenjanssens/quixote/blob/dd376913/docs/development-goal.md#csv-and-the-command-line).
 Revised after four adversarial review rounds, the fourth of which found no blocking problem, and after roborev's reviews of each commit. This page holds the
 contracts. The code may change freely behind them.
 

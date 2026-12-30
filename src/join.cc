@@ -9,6 +9,7 @@
 #include "restored_order.h"
 #include "runtime_filter.h"
 #include "scan_predicate.h"
+#include "shared_subplan.h"
 #include "group_hash.h"
 #include "simd_filter.h"
 #include "kernels_ext.h"
@@ -133,7 +134,7 @@ uint64_t LongestFit(uint64_t most, uint64_t bytes, Size&& size) {
 
 std::size_t KeyIndex(const Schema& schema, const std::string& name) {
   auto field = std::ranges::find(schema.fields, name, &Field::name);
-  if (field == schema.fields.end()) throw EngineError(ErrorCode::Invalid, "unknown join key: " + name);
+  if (field == schema.fields.end()) ThrowUnknown("unknown join key: ", schema.fields, name);
   return field - schema.fields.begin();
 }
 
@@ -1272,6 +1273,7 @@ class BuildStore {
   // PartitionedKeys or by InsertStaged.
   void Append(Batch batch, Lookup& scratch, QueryState& query, bool defer_keys = false) {
     if (!batch.num_rows()) return;
+    received_rows_ = true;
     const bool keys_only = KeysOnly();
     const auto batch_count = rows_.batches();
     if (batch.num_rows() > missing - rows_.size() || batch_count >= missing)
@@ -1759,6 +1761,8 @@ class BuildStore {
   }
 
   size_t row_count() const { return rows_.size(); }
+  // Whether any row came in, also one of which only the key is kept.
+  bool received_rows() const { return received_rows_; }
   size_t batch_count() const { return rows_.batches(); }
   Row RowOf(uint32_t id) const { return rows_[id]; }
   const Batch& BatchAt(uint32_t batch) const { return batches_[batch]; }
@@ -2390,6 +2394,7 @@ class BuildStore {
     size_t key_begin, key_end;
   };
   BuildRows rows_;
+  bool received_rows_ = false;
   RawArray<uint32_t> next_;
   RawArray<Chain> chains_;
   SwissTable index_;
@@ -3506,6 +3511,22 @@ struct JoinSequence {
   bool matches = true;
 };
 
+// Whether no row can fail in what an input computes. That says nothing about data that cannot be read.
+bool CannotFail(const JoinChild& child) {
+  CheckStack();
+  const auto safe = [](const auto& expressions) {
+    return std::ranges::all_of(expressions, [](const auto& e) { return IsNonThrowingScanExpr(*e); });
+  };
+  for (const auto* stage = child.plan.get(); stage; stage = stage->upstream.get())
+    if (stage->aggregate || stage->single_row || stage->ExtendsRows() || !safe(stage->predicates) || !safe(stage->values)) return false;
+  const auto& input = *child.input;
+  if (const auto& join = input.join)
+    return !join->asof && (!join->filter || safe(join->filter->predicates)) && CannotFail(join->left) && CannotFail(join->right);
+  if (const auto& set = input.set_op) return CannotFail(set->left) && CannotFail(set->right);
+  // Nothing here tells what the rows of another part of the query took.
+  return !input.shared && !input.iterate && !input.channel;
+}
+
 class JoinState {
  public:
   JoinState(std::shared_ptr<BudgetResource> resource, std::shared_ptr<QueryBudget> budget,
@@ -3886,8 +3907,7 @@ class JoinState {
     StateLock lock(mutex_, broken_);
     if (broken_) return InvokeResult::Waiting;
     if (ended_) return InvokeResult::Finished;
-    // Without keys, a semi join asks whether there is any build row. If not, nobody needs its other input.
-    if (plan_.type == JoinType::LeftSemi && plan_.right_keys.empty() && !store_->row_count()) {
+    if (!store_->received_rows() && EndsWithoutBuildRows()) {
       output.limit_reached = true;
       ended_ = true;
       lock.unlock();
@@ -4055,6 +4075,14 @@ class JoinState {
 
  private:
   friend class SpillableJoinState;
+  // Without a build row, only three kinds of joins have rows. For the others, nobody needs the rest of the other input. But the
+  // join reads it if a row can fail there. Otherwise it would depend on the threads whether the query fails.
+  bool EndsWithoutBuildRows() {
+    if (!ends_without_build_rows_)
+      ends_without_build_rows_ = plan_.type != JoinType::Left && plan_.type != JoinType::LeftAnti && plan_.type != JoinType::Full &&
+                                 CannotFail(plan_.left);
+    return *ends_without_build_rows_;
+  }
   // The probe scan drops every row without a match, so no row needs an index.
   void SettleInScan(std::atomic<bool>& built) {
     filter_only_ = true;
@@ -4485,6 +4513,7 @@ class JoinState {
   std::pmr::vector<std::shared_ptr<ProbeContext>> locals_;
   // Set under mutex_ when the join has published its last rows.
   bool ended_ = false;
+  std::optional<bool> ends_without_build_rows_;  // Set under mutex_ when it is first asked.
   std::atomic<bool> broken_{false};  // After an error, see StateLock.
   bool filter_non_throwing_ = false;
   bool tests_runs_ = false;  // whether the filter allows ExpandRuns in place of Expand
@@ -4597,7 +4626,7 @@ JoinPartLimits& PartLimits() {
 
 std::shared_ptr<const JoinPlan> BindJoin(JoinChild left, JoinChild right,
     const std::vector<std::string>& left_keys, const std::vector<std::string>& right_keys,
-    JoinType type, const std::optional<Expr>& filter, const std::string& suffix) {
+    JoinType type, const std::optional<Expr>& filter, const std::string& suffix, const std::vector<std::string>& right_key_names) {
   if (type > JoinType::RightAnti || left_keys.size() != right_keys.size() ||
       (type == JoinType::Cross && !left_keys.empty()))
     throw EngineError(ErrorCode::Invalid, "join type and key counts are incompatible");
@@ -4626,8 +4655,11 @@ std::shared_ptr<const JoinPlan> BindJoin(JoinChild left, JoinChild right,
   plan->combined = a;
   if (KeepUnmatchedRight(type))
     for (auto& field : plan->combined.fields) field.nullable = true;
-  for (auto field : b.fields) {
-    if (std::ranges::find(a.fields, field.name, &Field::name) != a.fields.end()) field.name += suffix;
+  for (std::size_t i = 0; i < b.fields.size(); ++i) {
+    auto field = b.fields[i];
+    const auto key = static_cast<std::size_t>(std::ranges::find(plan->right_keys, i) - plan->right_keys.begin());
+    if (key < right_key_names.size()) field.name = right_key_names[key];
+    else if (std::ranges::find(a.fields, field.name, &Field::name) != a.fields.end()) field.name += suffix;
     if (KeepUnmatchedLeft(type)) field.nullable = true;
     plan->combined.fields.push_back(std::move(field));
   }
