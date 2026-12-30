@@ -56,7 +56,7 @@ def main():
         table.write_bytes(b"k,v\n1,a\n2,b\n")
         sql = f"SELECT sum(k) AS s FROM '{table.as_posix()}'; SELECT count(*) AS n FROM '{(ROOT / 'tests/consumer/numeric.parquet').as_posix()}'"
         print(json.dumps([str(program), "-c", sql]), flush=True)
-        out = subprocess.run([str(program), "-c", sql], capture_output=True, check=True).stdout
+        out = subprocess.run([str(program), "-c", sql], stdout=subprocess.PIPE, check=True).stdout  # stderr to the log
         assert out.startswith(b"s\n3\nn\n"), out
         shutil.rmtree(table.parent)
         dependencies = set(loaded()) - baseline_libraries
