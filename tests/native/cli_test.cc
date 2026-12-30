@@ -41,6 +41,8 @@ struct Spawn {
   std::size_t read_at_most = std::string::npos;
   // Keep stdout open without reading it, as a pager does that waits for a key.
   bool hold_stdout = false;
+  // Keep stdin open without writing to it, as a terminal does where nothing is typed.
+  bool hold_stdin = false;
   // Send SIGINT after this long, as Ctrl-C does.
   std::optional<std::chrono::milliseconds> interrupt_after;
 };
@@ -94,9 +96,10 @@ Run Start(const Spawn& spawn) {
   // The parent must not die of a write to a program that has exited.
   signal(SIGPIPE, SIG_IGN);
   std::size_t written = 0;
-  if (spawn.input.empty()) close(in[1]);
+  if (spawn.input.empty() && !spawn.hold_stdin) close(in[1]);
   Run run;
   int out_fd = out[0], err_fd = err[0], in_fd = spawn.input.empty() ? -1 : in[1];
+  const int held_in = spawn.hold_stdin ? in[1] : -1;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   while (out_fd >= 0 || err_fd >= 0) {
     CHECK(std::chrono::steady_clock::now() < deadline);
@@ -136,6 +139,7 @@ Run Start(const Spawn& spawn) {
     }
   }
   if (in_fd >= 0) close(in_fd);
+  if (held_in >= 0) close(held_in);
   int status = 0;
   CHECK(waitpid(pid, &status, 0) == pid);
   run.status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
@@ -297,6 +301,17 @@ int main(int argc, char** argv) {
     const auto started = std::chrono::steady_clock::now();
     const auto run = Start({.args = {"-c", "SELECT range AS i FROM range(1000000000)"}, .hold_stdout = true,
                             .interrupt_after = std::chrono::milliseconds(500)});
+    CHECK(run.status == 130 && run.err.empty());
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
+  }
+  // And wherever else the program waits: COPY's own write to stdout, and a read of stdin where no data comes.
+  for (const auto& spawn : {Spawn{.args = {"-c", "COPY (SELECT range AS i FROM range(1000000000)) TO '/dev/stdout' (FORMAT CSV)"},
+                                  .hold_stdout = true},
+                            Spawn{.args = {"-c", "SELECT count(*) AS n FROM '/dev/stdin'"}, .hold_stdin = true}}) {
+    const auto started = std::chrono::steady_clock::now();
+    auto interrupted = spawn;
+    interrupted.interrupt_after = std::chrono::milliseconds(500);
+    const auto run = Start(interrupted);
     CHECK(run.status == 130 && run.err.empty());
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
   }

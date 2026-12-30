@@ -37,10 +37,12 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
-#include <windows.h>
+
+#include "win32.h"
 #else
 #include <pthread.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -81,19 +83,7 @@ std::string Utf8(const wchar_t* text) {
   if (size > 1) WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
   return out;
 }
-
-std::wstring Wide(const std::string& text) {
-  const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
-  std::wstring out(size > 0 ? size - 1 : 0, L'\0');
-  if (size > 1) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, out.data(), size);
-  return out;
-}
 #endif
-
-// A path from UTF-8 text, which on Windows is not the narrow code page.
-std::filesystem::path PathOf(const std::string& text) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
-}
 
 void Print(std::FILE* file, std::string_view text) { std::fwrite(text.data(), 1, text.size(), file); }
 
@@ -191,7 +181,7 @@ Arguments Parse(int argc, char** argv) {
   // The variables, where no option is given.
   const auto variable = [](const char* name) -> std::optional<std::string> {
 #ifdef _WIN32
-    const wchar_t* value = _wgetenv(Wide(name).c_str());
+    const wchar_t* value = _wgetenv(detail::win32::Widen(name).c_str());
     if (!value || !*value) return std::nullopt;
     return Utf8(value);
 #else
@@ -255,8 +245,33 @@ struct ClosedPipe : std::exception {
 
 std::atomic<bool> interrupted{false}, finished{false};
 // The session that runs statements, which the interrupt watcher cancels while it holds the lock, so that it stays alive.
+// And the spill directory of the program's own choice, which it removes at the end.
 std::mutex running_mutex;
 Session* running = nullptr;
+std::filesystem::path own_spill;
+
+// Ends the program: removes its own spill directory and exits, without tearing down the runtime, whose threads would
+// only be joined. Spill files are removed as they are made, so the directory is empty. On POSIX only a directory of this
+// user is removed: one of the same name that another user made stays.
+[[noreturn]] void End(int code) {
+  std::filesystem::path spill;
+  {
+    std::lock_guard lock(running_mutex);
+    spill = own_spill;
+  }
+  if (!spill.empty()) {
+#ifdef _WIN32
+    std::error_code ignored;
+    std::filesystem::remove(spill, ignored);
+#else
+    struct stat status;
+    if (lstat(spill.c_str(), &status) == 0 && S_ISDIR(status.st_mode) && status.st_uid == geteuid()) rmdir(spill.c_str());
+#endif
+  }
+  std::fflush(stdout);
+  std::fflush(stderr);
+  std::_Exit(interrupted.load() ? kInterrupted : code);
+}
 #ifndef _WIN32
 // The thread that is in a write to stdout, which may wait for a reader that does not read: the watcher interrupts it.
 std::atomic<bool> writing{false};
@@ -297,8 +312,11 @@ class Stdout final : public OutputFile {
 };
 
 // After an interrupt: cancel what runs, again and again, since a statement may start just after a cancel, and wake a
-// write to stdout that waits, until the program has finished its statements.
+// write to stdout that waits, until the program has finished its statements. If they have not finished a second later,
+// the program ends anyway: a thread can wait where nothing wakes it, as in COPY's own write to a stdout that nobody
+// reads, or in a read of a stdin where no data comes.
 void CancelUntilFinished() {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   while (!finished.load()) {
     {
       std::lock_guard lock(running_mutex);
@@ -307,6 +325,7 @@ void CancelUntilFinished() {
       if (writing.load(std::memory_order_acquire)) pthread_kill(writer, SIGUSR1);
 #endif
     }
+    if (std::chrono::steady_clock::now() >= deadline) End(kInterrupted);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 }
@@ -325,11 +344,12 @@ void WatchInterrupts(sigset_t set) {
   CancelUntilFinished();
 }
 #else
+// Windows runs one control handler at a time, so this one returns at once and cancels from a thread of its own; a second
+// Ctrl-C ends the program at once.
 BOOL WINAPI OnControl(DWORD kind) {
   if (kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT) return FALSE;
-  if (interrupted.exchange(true)) _exit(kInterrupted);
-  // A write to stdout that waits is not woken here; a second Ctrl-C ends the program.
-  CancelUntilFinished();
+  if (interrupted.exchange(true)) End(kInterrupted);
+  std::thread(CancelUntilFinished).detach();
   return TRUE;
 }
 #endif
@@ -358,7 +378,7 @@ int Run(int argc, char** argv) {
     const bool from_stdin = !args.script || *args.script == "-";
     const std::string name = from_stdin ? "stdin" : "'" + *args.script + "'";
 #ifdef _WIN32
-    std::FILE* file = from_stdin ? stdin : _wfopen(Wide(*args.script).c_str(), L"rb");
+    std::FILE* file = from_stdin ? stdin : _wfopen(detail::win32::Widen(*args.script).c_str(), L"rb");
 #else
     std::FILE* file = from_stdin ? stdin : std::fopen(args.script->c_str(), "rb");
 #endif
@@ -394,18 +414,10 @@ int Run(int argc, char** argv) {
 #endif
 
   int status = 0;
-  std::filesystem::path own_spill;
-  // Ends the program: removes the spill directory of its own and exits. Without tearing down the runtime, whose threads
-  // would only be joined: every statement has ended, its output is written, and spill files are removed as they are made.
-  const auto end = [&](int code) {
+  // Every statement has ended and its output is written.
+  const auto end = [](int code) {
     finished.store(true);
-    if (!own_spill.empty()) {
-      std::error_code ignored;
-      std::filesystem::remove(own_spill, ignored);
-    }
-    std::fflush(stdout);
-    std::fflush(stderr);
-    std::_Exit(interrupted.load() ? kInterrupted : code);
+    End(code);
   };
   try {
     auto options = RuntimeOptions::HostDefaults();
@@ -418,7 +430,7 @@ int Run(int argc, char** argv) {
       options.kept_memory_limit = RuntimeOptions::DefaultKeptMemoryLimit(*args.memory_limit);
     }
     if (args.spill_dir) {
-      options.spill_directory = PathOf(*args.spill_dir);
+      options.spill_directory = detail::PathFromText(*args.spill_dir);
     } else {
       // A directory of this process alone, made at the first spill and removed at exit; spill files are removed as they
       // are made. Most runs never spill, and making and checking it took a quarter of a millisecond. So a query that
@@ -429,11 +441,13 @@ int Run(int argc, char** argv) {
       if (!error) base = std::filesystem::canonical(base, error);
       if (!error) {
 #ifdef _WIN32
-        own_spill = base / ("quixote-" + std::to_string(GetCurrentProcessId()));
+        auto spill = base / ("quixote-" + std::to_string(GetCurrentProcessId()));
 #else
-        own_spill = base / ("quixote-" + std::to_string(getpid()));
+        auto spill = base / ("quixote-" + std::to_string(getpid()));
 #endif
-        options.spill_directory = own_spill;
+        options.spill_directory = spill;
+        std::lock_guard lock(running_mutex);
+        own_spill = std::move(spill);
       }
     }
     // A directory that is given is checked now, as by any runtime.

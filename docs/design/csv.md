@@ -577,11 +577,14 @@ echo "SELECT 1" | quixote
   cancelled and the program exits with status 0 and no message. Any other
   write error, such as a full disk, exits with 1. After `EPIPE` the remaining
   statements are skipped. `SIGINT` cancels the query, waits for its work to
-  end, removes the spill directory, and exits with 130.
+  end, removes the spill directory, and exits with 130. Work that has not ended
+  a second later, such as a read of a stdin where no data comes, is left to the
+  exit.
 - `--version` prints the version, and `--help` the options.
 - On Windows the program takes its arguments as UTF-16 (`wmain`) and converts
   them to UTF-8, sets stdout to binary so that rows end in `\n`, sets the
-  console to UTF-8, and cancels on Ctrl-C with a console handler.
+  console to UTF-8, and cancels on Ctrl-C from a thread that a console handler
+  starts.
 
 It is one native executable. On Linux it links the C++ runtime statically and
 glibc dynamically, built against the oldest glibc of the wheels, so that it
