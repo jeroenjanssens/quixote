@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: MIT
 // CsvInput reads files at any offset, notices a file that changed since it was opened, and reads a pipe and gzip in
-// order.
+// order. A read that waits for a silent writer, or for somebody to type, ends when it is stopped.
 #include "check.h"
 #include "csv/file.h"
 #include "file_error.h"
 #include "gzip.h"
 #include <quixote/error.h>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "win32.h"
+#else
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -66,6 +71,132 @@ std::string ReadAt(const CsvInput& input, uint64_t offset, size_t size) {
   input.Read(offset, {out.data(), out.size()});
   return out;
 }
+
+// The writer's end of a named pipe. Connect waits until a reader has opened path().
+#if defined(_WIN32)
+class PipeWriter {
+ public:
+  PipeWriter(const fs::path& folder, const std::string& name)
+      : path_("\\\\.\\pipe\\" + folder.filename().string() + "_" + name),
+        pipe_(CreateNamedPipeW(win32::Widen(path_).c_str(), PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096,
+                               0, nullptr)) {
+    CHECK(pipe_ != INVALID_HANDLE_VALUE);
+  }
+  ~PipeWriter() { CloseHandle(pipe_); }
+  PipeWriter(const PipeWriter&) = delete;
+  PipeWriter& operator=(const PipeWriter&) = delete;
+  const std::string& path() const { return path_; }
+  void Connect() { CHECK(ConnectNamedPipe(pipe_, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED); }
+  void Write(const std::string& bytes) {
+    DWORD written = 0;
+    CHECK(::WriteFile(pipe_, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size());
+  }
+
+ private:
+  std::string path_;
+  HANDLE pipe_;
+};
+#else
+class PipeWriter {
+ public:
+  PipeWriter(const fs::path& folder, const std::string& name) : path_((folder / name).string()) {
+    CHECK(::mkfifo(path_.c_str(), 0600) == 0);
+  }
+  ~PipeWriter() {
+    if (fd_ >= 0) ::close(fd_);
+    ::unlink(path_.c_str());
+  }
+  PipeWriter(const PipeWriter&) = delete;
+  PipeWriter& operator=(const PipeWriter&) = delete;
+  const std::string& path() const { return path_; }
+  void Connect() { CHECK((fd_ = ::open(path_.c_str(), O_WRONLY | O_CLOEXEC)) >= 0); }
+  void Write(const std::string& bytes) {
+    for (size_t at = 0; at < bytes.size();) {
+      const auto written = ::write(fd_, bytes.data() + at, bytes.size() - at);
+      CHECK(written > 0);
+      at += static_cast<size_t>(written);
+    }
+  }
+
+ private:
+  std::string path_;
+  int fd_ = -1;
+};
+#endif
+
+// What a read gives that is stopped `wait` after it began, while its writer stays silent. Without a stop it never ends.
+std::string ReadStopped(InOrderReader& reader, std::chrono::milliseconds wait) {
+  std::string got;
+  std::thread read([&] { got = ReadAll(reader); });
+  std::this_thread::sleep_for(wait);
+  reader.Stop();
+  read.join();
+  CHECK(ReadAll(reader).empty());  // and so does every later read
+  return got;
+}
+
+void StopTest(const fs::path& folder) {
+  using std::chrono::milliseconds;
+  const std::string text = "a,b\n1,2\n";
+  // The stop comes while the read waits, or at about the time it starts.
+  for (int i = 0; i < 100; ++i) {
+    PipeWriter writer(folder, "stop" + std::to_string(i));
+    std::thread write([&] {
+      writer.Connect();
+      writer.Write(text);
+    });
+    const auto input = CsvInput::Open(writer.path());
+    write.join();
+    CHECK(input->Head(4) == "a,b\n");
+    const auto reader = input->Start();
+    const auto got = ReadStopped(*reader, milliseconds(i < 2 ? 200 : 0));
+    // An early stop may leave bytes in the pipe, but not those that planning read.
+    if (i < 2) CHECK(got == text);
+    else CHECK(got.size() >= 4 && text.starts_with(got));
+  }
+  // Gzip that a stop cuts off is not an error.
+  {
+    PipeWriter writer(folder, "stop_gzip");
+    const auto bytes = quixote::test::Gzip(text);
+    std::thread write([&] {
+      writer.Connect();
+      writer.Write(bytes.substr(0, bytes.size() - 4));
+    });
+    const auto input = CsvInput::Open(writer.path());
+    write.join();
+    const auto reader = input->Start();
+    CHECK(text.starts_with(ReadStopped(*reader, milliseconds(200))));
+  }
+}
+
+#if defined(_WIN32)
+// Lines typed in a console, and a stop while it waits for more. The console is a new one, so that nothing is typed into
+// that of whoever runs the test.
+void ConsoleTest() {
+  FreeConsole();
+  CHECK(AllocConsole());
+  const HANDLE keys = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+  CHECK(keys != INVALID_HANDLE_VALUE);
+  for (const wchar_t c : std::wstring(L"a,b\r1,2\r")) {
+    INPUT_RECORD key{};
+    key.EventType = KEY_EVENT;
+    key.Event.KeyEvent.bKeyDown = TRUE;
+    key.Event.KeyEvent.wRepeatCount = 1;
+    key.Event.KeyEvent.uChar.UnicodeChar = c;
+    if (c == L'\r') key.Event.KeyEvent.wVirtualKeyCode = VK_RETURN;
+    DWORD typed = 0;
+    CHECK(WriteConsoleInputW(keys, &key, 1, &typed) && typed == 1);
+  }
+  const auto input = CsvInput::Open("CONIN$");
+  CHECK(input->InOrder());
+  const auto reader = input->Start();
+  const auto got = ReadStopped(*reader, std::chrono::milliseconds(1000));
+  std::fprintf(stderr, "the console gave %zu bytes\n", got.size());
+  CHECK(got == "a,b\r\n1,2\r\n");
+  CloseHandle(keys);
+}
+#endif
 
 }  // namespace
 
@@ -135,23 +266,22 @@ int main() {
     CHECK(!error.empty() && error.find("changed") == std::string::npos);
     CHECK(ReadAt(*input, 0, 4) == "a,b\n");
   }
+#endif
 
   // A named pipe is read in order, however its writer writes: the bytes that planning read first, then the rest. It can
   // be read only once. Gzip is inflated whatever its name.
   for (const bool gzip : {false, true}) {
-    const auto fifo = folder / (gzip ? "pipe_gzip.csv" : "pipe.csv");
-    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
     std::string expected = "a,b\n";
     for (int i = 0; i < 50000; ++i) expected += std::to_string(i) + "," + std::to_string(i * 2) + "\n";
     const std::string bytes = gzip ? quixote::test::Gzip(expected) : expected;
+    auto pipe = std::make_unique<PipeWriter>(folder, gzip ? "pipe_gzip.csv" : "pipe.csv");
+    const std::string path = pipe->path();
     std::thread writer([&] {
-      std::ofstream out(fifo, std::ios::binary);
-      for (size_t at = 0; at < bytes.size(); at += 7777) {
-        out << bytes.substr(at, 7777);
-        out.flush();
-      }
+      pipe->Connect();
+      for (size_t at = 0; at < bytes.size(); at += 7777) pipe->Write(bytes.substr(at, 7777));
+      pipe.reset();
     });
-    const auto input = CsvInput::Open(fifo.string());
+    const auto input = CsvInput::Open(path);
     CHECK(input->InOrder());
     CHECK(input->Head(10) == expected.substr(0, 10));
     CHECK(input->Head(100) == expected.substr(0, 100));
@@ -161,7 +291,7 @@ int main() {
     input->CheckUnchanged();
     CHECK(EngineErrorOf([&] { input->Start(); }).find("can be read only once") != std::string::npos);
   }
-#endif
+  StopTest(folder);
 
   // A regular gzip file is read in order too, and opened again for each pass. One that changed is an error.
   {
@@ -202,5 +332,8 @@ int main() {
   }
 
   fs::remove_all(folder);
+#if defined(_WIN32)
+  ConsoleTest();
+#endif
   return 0;
 }

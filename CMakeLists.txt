@@ -230,6 +230,7 @@ if(BUILD_TESTING)
   target_include_directories(csv_file_test PRIVATE src tests/support)
   target_link_libraries(csv_file_test PRIVATE Quixote::csv quixote_zlib_ng)
   add_test(NAME csv_file COMMAND csv_file_test)
+  set_tests_properties(csv_file PROPERTIES TIMEOUT 120)  # a read that a stop does not end never ends
   add_executable(csv_scan_test tests/native/csv_scan_test.cc)
   target_include_directories(csv_scan_test PRIVATE src tests/support)
   target_link_libraries(csv_scan_test PRIVATE Quixote::csv quixote_zlib_ng)
