@@ -363,11 +363,11 @@ class HandleReader final : public InOrderReader {
       Fail(path_);
     }
   }
-  // Each transfer waits together with the stop event, which stays set, so that a stop before a transfer starts ends
-  // it too.
+  // The stop event stays set. A transfer waits on it together with its own completion, so a stop just before the
+  // transfer starts ends it too, and no transfer starts once it is set.
   uint64_t Read(std::span<char> out) override {
     uint64_t given = 0;
-    while (given < out.size() && !ended_) {
+    while (given < out.size() && !ended_ && WaitForSingleObject(stop_.value, 0) != WAIT_OBJECT_0) {
       OVERLAPPED request{};
       request.Offset = static_cast<DWORD>(offset_);
       request.OffsetHigh = static_cast<DWORD>(offset_ >> 32);
@@ -406,7 +406,11 @@ class HandleReader final : public InOrderReader {
     }
     return given;
   }
-  void Stop() noexcept override { SetEvent(stop_.value); }
+  // CancelIoEx ends a read that waits inside ReadFile, as a console's does: Windows ignores FILE_FLAG_OVERLAPPED there.
+  void Stop() noexcept override {
+    SetEvent(stop_.value);
+    CancelIoEx(handle_.value, nullptr);
+  }
 
  private:
   Handle handle_;
