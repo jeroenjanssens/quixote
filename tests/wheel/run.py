@@ -78,6 +78,10 @@ def main():
             errors.seek(0)
             message = errors.read()
         assert status == 0 and not message, (status, message)
+        if sys.platform != "win32":  # The program's page shows a POSIX shell.
+            shown = subprocess.run(["sh", str(ROOT / "examples/cli_csv.sh")], stdout=subprocess.PIPE, check=True,
+                                   env={**os.environ, "PATH": f"{program.parent}{os.pathsep}{os.environ['PATH']}"})
+            assert shown.stdout.endswith(b"range\n0\n1\n"), shown.stdout
         dependencies = set(loaded()) - baseline_libraries
         if sys.platform == "win32":
             forbidden = ("arrow", "parquet", "thrift", "zstd", "brotli", "snappy", "lz4", "tbb", "boost",
@@ -115,6 +119,7 @@ def main():
             run(*python, ROOT / "scripts/check_sql_tests.py", engine, build / ("sqltest.exe" if sys.platform == "win32" else "sqltest"), ROOT / "tests/sql")
         run(*python, ROOT / "examples/getting_started.py")
         run(*python, ROOT / "examples/parquet_roundtrip.py")
+        run(*python, ROOT / "examples/csv_messy.py")
         run(*python, ROOT / "examples/sql.py")
         run(*python, ROOT / "examples/polars_sql.py")
         run(*python, ROOT / "examples/sql_parquet.py")

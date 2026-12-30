@@ -104,7 +104,7 @@ Parquet. A gzip file is CSV, inflated as it is read. Otherwise a `.csv`, `.tsv` 
 `/dev/stdin`, gzip or not; any other file and a directory are Parquet. A glob goes by
 the extension of its pattern. `read_csv` takes DuckDB's options, such as
 `delim`, `header` and `types`, and `qe.scan_csv(path, **options)` does the same in
-Python. For Parquet, the path can be:
+Python; [CSV](csv.md) lists them. For Parquet, the path can be:
 
 - a single file: `FROM 'sales.parquet'`
 - a directory of `.parquet` files: `FROM 'sales/'`

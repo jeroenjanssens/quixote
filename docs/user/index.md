@@ -191,6 +191,11 @@ need no `libarrow` or `libparquet`. Scans skip row groups and pages using
 statistics, page indexes, dictionary filtering, and runtime join filters. The
 writer supports Zstd, Snappy, LZ4, and Gzip. The reader also accepts Brotli.
 
+**Reads messy [CSV](csv.md), and runs from a shell.** The reader finds the
+delimiter, header and types itself, reads gzip and pipes, and reports a bad value
+with its line. The [`quixote` program](cli.md) runs SQL over files and writes
+CSV to stdout.
+
 **Reads and writes [Vortex files](vortex.md).** Build Quixote with the
 optional Vortex component to use local files in Python, SQL or C++.
 
