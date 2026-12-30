@@ -10,6 +10,7 @@
 #include "scan.h"
 #include <quixote/error.h>
 #include <quixote/query.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -184,6 +185,7 @@ void Same(const Answer& got, const Answer& want, const std::string& what) {
 
 // Every chunk size from 1 byte up, with one and with four threads, gives the answer of one chunk.
 void EverywhereSame(const std::string& text, const CsvOptions& options, const std::string& what) {
+  std::cerr << what << std::endl;  // CTest shows it for a test that fails or runs out of time.
   const auto want = Read(text, options, uint64_t{1} << 40, 1);
   const auto want_count = Read(text, options, uint64_t{1} << 40, 1, {}, true);
   if (want.error.empty()) CHECK(want_count.rows == std::vector<std::string>{std::to_string(want.rows.size())});
@@ -247,47 +249,8 @@ std::string RandomCsv(std::mt19937_64& random) {
   return text;
 }
 
-
-
-}  // namespace
-
-int main(int argc, char** argv) {
-  CHECK(argc == 2 || argc == 4);
-  folder = argv[1];
-  if (argc == 4) {
-    // csv_scan_test <folder> <file> <times>: reads one file again and again, every column text.
-    std::ifstream in(argv[2], std::ios::binary);
-    const std::string csv{std::istreambuf_iterator<char>(in), {}};
-    CsvOptions text;
-    text.all_varchar = true;
-    for (int i = 0; i < std::atoi(argv[3]); ++i) EverywhereSame(csv, text, argv[2]);
-    return 0;
-  }
-
-  // The rows of plain.csv, as their text.
-  {
-    const auto answer = Read(Bytes("plain.csv"), {}, 7, 4);
-    CHECK(answer.error.empty());
-    CHECK(answer.schema.fields.size() == 5);
-    CHECK(answer.schema.fields[0].type == Type::Int64);
-    CHECK(answer.schema.fields[1].type == Type::Utf8);
-    CHECK(answer.schema.fields[2].type == Type::Float64);
-    CHECK(answer.schema.fields[3].type == Type::Date32);
-    CHECK(answer.schema.fields[4].type == Type::Boolean);
-    CHECK(answer.rows.size() == 3);
-    CHECK(answer.rows[0] == "1|ada lovelace|12.5|2024-01-02|true");
-  }
-
-  // Every fixture that reads, and every one that fails, the same way wherever chunks start.
-  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
-    if (entry.path().extension() != ".csv") continue;
-    const auto name = entry.path().filename().string();
-    if (name == "empty.csv" || name.starts_with("utf16")) continue;  // fail while sniffing
-    if (std::getenv("CSV_SCAN_TRACE")) std::cerr << name << "\n";
-    if (const char* only = std::getenv("CSV_SCAN_ONLY"); only && name != only) continue;
-    EverywhereSame(Bytes(name), {}, name);
-  }
-
+// Cases with a text of their own.
+void NamedCases() {
   // A stream of a constant converts no column: it counts rows. A row that goes on through later chunks still arrives,
   // also for a caller who may stop early, which a scan serves a little at a time.
   {
@@ -415,6 +378,57 @@ int main(int argc, char** argv) {
     const auto answer = RunQuery(input, {}, 1024, 4, {}, {}, nullptr);
     CHECK(Contains(answer.error, "CSV file changed since planning"));
   }
+}
+
+// The program runs whole, or as one of kParts parts that CTest runs side by side: each takes every kParts-th file.
+constexpr int kParts = 8;
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CHECK(argc >= 2 && argc <= 4);
+  folder = argv[1];
+  const int part = argc == 3 ? std::atoi(argv[2]) : -1;
+  CHECK(part < kParts);
+  const auto mine = [part](size_t i) { return part < 0 || i % kParts == static_cast<size_t>(part); };
+  if (argc == 4) {
+    // csv_scan_test <folder> <file> <times>: reads one file again and again, every column text.
+    std::ifstream in(argv[2], std::ios::binary);
+    const std::string csv{std::istreambuf_iterator<char>(in), {}};
+    CsvOptions text;
+    text.all_varchar = true;
+    for (int i = 0; i < std::atoi(argv[3]); ++i) EverywhereSame(csv, text, argv[2]);
+    return 0;
+  }
+
+  // The rows of plain.csv, as their text.
+  if (mine(0)) {
+    const auto answer = Read(Bytes("plain.csv"), {}, 7, 4);
+    CHECK(answer.error.empty());
+    CHECK(answer.schema.fields.size() == 5);
+    CHECK(answer.schema.fields[0].type == Type::Int64);
+    CHECK(answer.schema.fields[1].type == Type::Utf8);
+    CHECK(answer.schema.fields[2].type == Type::Float64);
+    CHECK(answer.schema.fields[3].type == Type::Date32);
+    CHECK(answer.schema.fields[4].type == Type::Boolean);
+    CHECK(answer.rows.size() == 3);
+    CHECK(answer.rows[0] == "1|ada lovelace|12.5|2024-01-02|true");
+  }
+
+  // Every fixture that reads, and every one that fails, the same way wherever chunks start.
+  std::vector<std::string> names;
+  for (const auto& entry : std::filesystem::directory_iterator(folder))
+    if (entry.path().extension() == ".csv") names.push_back(entry.path().filename().string());
+  std::sort(names.begin(), names.end());  // the same order in every part
+  for (size_t i = 0; i < names.size(); ++i) {
+    const auto& name = names[i];
+    if (!mine(i)) continue;
+    if (name == "empty.csv" || name.starts_with("utf16")) continue;  // fail while sniffing
+    if (const char* only = std::getenv("CSV_SCAN_ONLY"); only && name != only) continue;
+    EverywhereSame(Bytes(name), {}, name);
+  }
+
+  if (mine(0)) NamedCases();
 
   // Random messy files, every column text so that the faults decide.
   std::mt19937_64 random(20261229);
@@ -426,7 +440,7 @@ int main(int argc, char** argv) {
       std::cout << csv;
       return 0;
     }
-    EverywhereSame(csv, text, "random " + std::to_string(i));
+    if (mine(i)) EverywhereSame(csv, text, "random " + std::to_string(i));
   }
   return 0;
 }
