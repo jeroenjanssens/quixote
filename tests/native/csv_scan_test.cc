@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -303,6 +304,24 @@ int main(int argc, char** argv) {
         CHECK(rows == 5);
       }
     }
+  }
+
+  // A row far longer than a chunk and than the first step of reading it again, from input read at any offset and in
+  // order: each gathers it whole.
+  {
+    std::string text = "a,b\n1,x\n2,\"";
+    for (int i = 0; i < 30000; ++i) text += "line " + std::to_string(i) + "\n";
+    text += "\"\n3,y\n";
+    const auto want = Read(text, {}, uint64_t{1} << 40, 1);
+    CHECK(want.error.empty() && want.rows.size() == 3);
+    for (const Source source : {Source::kText, Source::kInOrder, Source::kGzip})
+      for (const uint64_t chunk : {1000, 70000})
+        Same(Read(text, {}, chunk, 4, {}, false, false, source), want, "long row chunk " + std::to_string(chunk));
+    // With no bound on a row, which a C++ caller may give.
+    CsvOptions unbounded;
+    unbounded.max_line_size = std::numeric_limits<uint64_t>::max();
+    for (const Source source : {Source::kText, Source::kInOrder})
+      Same(Read(text, unbounded, 1000, 4, {}, false, false, source), want, "unbounded long row");
   }
 
   // Errors name the line, in file order, for every chunk size.

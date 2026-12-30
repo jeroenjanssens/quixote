@@ -63,6 +63,12 @@ struct Planned {
 };
 
 // Line terminators in bytes, counted as the machine ends lines: \r\n once, a lone \r once.
+// a + b, or the largest number if that is more: max_line_size may be that.
+uint64_t SaturatingAdd(uint64_t a, uint64_t b) {
+  constexpr uint64_t most = std::numeric_limits<uint64_t>::max();
+  return a > most - b ? most : a + b;
+}
+
 uint64_t CountLines(const char* data, uint64_t size) {
   uint64_t lines = 0;
   for (uint64_t i = 0; i < size; ++i) {
@@ -181,6 +187,12 @@ class State final : public ScanState {
   }
 
   void CallerMayStop() override { caller_may_stop_ = true; }
+
+  // Nobody needs more rows: no chunk is claimed, and a read of input in order that waits for its writer ends.
+  void RequestCancel() noexcept override {
+    stopped_.store(true, std::memory_order_release);
+    if (reader_) reader_->Stop();
+  }
 
   bool HasToRest(const QueryState&, size_t index) const override {
     const auto& c = contexts_[index];
@@ -303,7 +315,9 @@ class State final : public ScanState {
 
   // Whether chunk `claimed` may be claimed now.
   bool CanClaim(uint64_t claimed) const {
-    if (claimed >= Total() || resolver_failed_.load(std::memory_order_acquire)) return false;
+    if (claimed >= Total() || resolver_failed_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire))
+      return false;
     // Input read in order is read one chunk at a time.
     if (plan_->in_order && claimed != produced_.load(std::memory_order_acquire)) return false;
     const uint64_t resolved = resolved_.load(std::memory_order_acquire);
@@ -356,7 +370,7 @@ class State final : public ScanState {
   void ReadInOrder(Context& c, uint64_t k) {
     const auto& plan = *plan_;
     const uint64_t most = plan.sniffed.dialect.max_line_size;
-    const uint64_t nominal = plan.chunk_bytes, cut = nominal + most + 2;
+    const uint64_t nominal = plan.chunk_bytes, cut = SaturatingAdd(nominal, SaturatingAdd(most, 2));
     if (k == 0) Skip(plan.sniffed.rows_start);
     // What a chunk usually needs, which the buffer grows to as the input lasts: no more than a short input needs.
     const uint64_t full = std::max<uint64_t>(carry_.size(), nominal) + std::min(nominal, kReadStep) + 1;
@@ -762,7 +776,7 @@ class State final : public ScanState {
       const bool eof = row_start + want >= plan.size;
       CountOnly none;
       const auto run = Run(std::span<const char>(bytes), 0, 1, Start::kRow, plan.sniffed.dialect, none, true, eof, 1);
-      if (run.row_ended || eof || want > most + 2) {
+      if (run.row_ended || eof || want > SaturatingAdd(most, 2)) {
         c.read_buffer = std::move(buffer);
         c.read_size = want;
         c.tail_eof = eof;
@@ -774,27 +788,44 @@ class State final : public ScanState {
   }
 
   // Of input read in order: the bytes of the row that starts at row_start, from the chunks that hold them, to its end and
-  // a little more. Resolution proved that it ends, so the chunks to its end are read, and kept until this chunk is
-  // given back.
+  // a little more, as ReadTail reads them from a file. Resolution proved that it ends, so the chunks to its end are
+  // read, and kept until this chunk is given back.
   void GatherTail(Context& c, uint64_t row_start) {
     const auto& dialect = plan_->sniffed.dialect;
     const uint64_t most = dialect.max_line_size;
-    const auto& chunk = chunks_[c.holding];
-    std::string row(chunk.data() + (row_start - chunk.begin), chunk.end - row_start);
-    bool eof = chunk.last;
-    for (uint64_t j = c.holding + 1;; ++j) {
+    uint64_t want = chunks_[c.holding].end - row_start + kReadStep;
+    for (;;) {
+      auto buffer = MutableBuffer::Allocate(budget_, want);
+      char* out = reinterpret_cast<char*>(buffer.data());
+      uint64_t size = 0;
+      bool eof = false, exhausted = false;
+      for (uint64_t j = c.holding, from = row_start; size < want;) {
+        const auto& chunk = chunks_[j];
+        const uint64_t n = std::min(want - size, chunk.end - from);
+        std::memcpy(out + size, chunk.data() + (from - chunk.begin), n);
+        size += n;
+        from += n;
+        if (from < chunk.end) break;
+        if (chunk.last) {
+          eof = true;
+          break;
+        }
+        if (j + 1 >= exist_.load(std::memory_order_acquire) ||
+            !chunks_[j + 1].tokenized.load(std::memory_order_seq_cst)) {
+          exhausted = true;
+          break;
+        }
+        from = chunks_[++j].begin;
+      }
       CountOnly none;
-      const auto run = Run(std::span<const char>(row), 0, 1, Start::kRow, dialect, none, true, eof, 1);
-      if (run.row_ended || eof || row.size() > most + 2) break;
-      if (j >= exist_.load(std::memory_order_acquire) || !chunks_[j].tokenized.load(std::memory_order_seq_cst)) break;
-      const auto& next = chunks_[j];
-      row.append(next.data(), next.end - next.begin);
-      eof = next.last;
+      const auto run = Run(std::span<const char>(out, size), 0, 1, Start::kRow, dialect, none, true, eof, 1);
+      if (run.row_ended || eof || exhausted || size > SaturatingAdd(most, 2)) {
+        c.tail = std::move(buffer).Freeze().Slice(0, size);
+        c.tail_eof = eof;
+        return;
+      }
+      want *= 2;
     }
-    auto buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(row.size(), 1));
-    std::memcpy(buffer.data(), row.data(), row.size());
-    c.tail = std::move(buffer).Freeze().Slice(0, row.size());
-    c.tail_eof = eof;
   }
 
   std::optional<ScanResult> ConvertTail(QueryState& query, Context& c, uint64_t row, ScanWork& work) {
@@ -842,6 +873,7 @@ class State final : public ScanState {
   std::atomic<uint64_t> exist_{0};  // chunks in chunks_
   // Of input read in order: the chunks read, and what only the context that reads the next one uses.
   std::atomic<uint64_t> produced_{0};
+  std::atomic<bool> stopped_{false};
   std::unique_ptr<InOrderReader> reader_;
   std::string carry_;  // the bytes read after the end of the last chunk
   uint64_t next_begin_ = 0;
@@ -1180,6 +1212,8 @@ class Plan final : public ScanPlan {
   explicit Plan(std::shared_ptr<const Planned> planned) : planned_(std::move(planned)) {}
   const Schema& schema() const override { return planned_->schema; }
   const char* ProfileName() const override { return "CsvScan"; }
+  // A pipe's writer can take as long as the application's reads: the stage tells the scan when to stop.
+  bool ReadsHostFiles() const override { return planned_->in_order; }
   bool KeepsOrderWithin(uint64_t) const override { return false; }
   std::unique_ptr<ScanState> Open(std::shared_ptr<QueryBudget> budget, const ScanProjection& projection, size_t contexts,
                                   std::span<const ScanKeyFilter>) const override {
@@ -1216,7 +1250,7 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
     if (whole_file && head.size() > most)
       throw EngineError(ErrorCode::ResourceLimit, where + " has more bytes to sample than the query memory limit of " +
                                                       std::to_string(most) + " bytes; give sample_size a number of rows");
-    plan(head.substr(0, std::min<uint64_t>(head.size(), want)), head.size() <= want);
+    plan(std::string_view(head).substr(0, std::min<uint64_t>(head.size(), want)), head.size() <= want);
     return std::make_shared<Plan>(std::move(planned));
   }
   planned->size = planned->input->size();

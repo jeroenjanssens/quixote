@@ -37,8 +37,9 @@ struct CsvReadOptions {
   uint64_t max_line_size = uint64_t{64} << 20;  // The most bytes of a row.
 };
 // Sniffs the file now; its rows are read when the query runs. The file must stay as it is while a query made from
-// it runs, which the scan checks. A path that cannot be read again, such as /dev/stdin or a named pipe, is read
-// whole now.
+// it runs, which the scan checks. A file that starts with the bytes 1f 8b is gzip, whatever its name, and is inflated
+// as it is read. A path that can be read only once, such as /dev/stdin or a named pipe, is sampled now and read in
+// order when the query runs, so its writer must stay until then, and a query over it runs only once.
 QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options = {});
 // The rows of several files, one after another. All must have the same column names. A column gets the type it
 // would get if the files were one: integers beside fractions make DOUBLE only while a double holds every sampled

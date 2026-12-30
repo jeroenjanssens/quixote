@@ -277,14 +277,17 @@ input takes only what it needs. A row that starts in one chunk and ends in a
 later one is put together from those chunks, which stay in memory until every
 chunk before them is converted; so the bound on work in progress counts chunks
 from that frontier rather than from the last one given back. When the consumer
-stops, no more chunks are claimed, and the source closes with the scan.
+stops, the stage tells the scan, as it does for files the application reads: no
+more chunks are claimed, and a read that waits for the writer ends. On macOS
+that wait uses `select`, because `poll` never reports that the writer of a
+named pipe closed it.
 
 This departs from the plan in three ways, each left for measurement on a
 dedicated host. Inflating runs on the I/O thread that reads, not under an
 atomic token on a CPU context. A pipe is read with `StartIO`, not
-`StartHostCall`, so a writer that never writes holds an I/O thread, as the
-first version held the planner. And a read waits until its chunk is full or
-the input ends, so the rows of a slow writer wait for 8 MiB of them.
+`StartHostCall`, so a writer that never writes holds an I/O thread until the
+query stops. And a read waits until its chunk is full or the input ends, so the
+rows of a slow writer wait for 8 MiB of them.
 
 `/dev/stdin` is CSV and is read once as a stream, also when standard input is
 redirected from a regular file: opening it again would give the descriptor, not

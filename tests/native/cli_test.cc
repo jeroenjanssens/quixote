@@ -205,10 +205,13 @@ int main(int argc, char** argv) {
   {
     std::string rows = "a,b\n";
     while (rows.size() < (uint64_t{20} << 20)) rows += "1234567,abcdefgh\n";
-    const auto started = std::chrono::steady_clock::now();
-    Expect(Start({.args = {"-c", "SELECT a FROM '/dev/stdin' LIMIT 2"}, .input = rows, .hold_stdin = true}), 0,
-           "a\n1234567\n1234567\n", "the first rows of stdin");
-    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
+    // Also after a filter, where the scan reads ahead, and a read that waits for the writer has to stop.
+    for (const std::string sql : {"SELECT a FROM '/dev/stdin' LIMIT 2", "SELECT a FROM '/dev/stdin' WHERE a > 0 LIMIT 2"}) {
+      const auto started = std::chrono::steady_clock::now();
+      Expect(Start({.args = {"-c", sql}, .input = rows, .hold_stdin = true}), 0, "a\n1234567\n1234567\n",
+             "the first rows of stdin: " + sql);
+      CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
+    }
   }
   // COPY writes a file and nothing to stdout.
   {

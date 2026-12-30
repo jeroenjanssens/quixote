@@ -181,13 +181,13 @@ int main() {
                    "has the columns (k, w), but"));
   }
 
-  // Compressed input is refused with a clear error, whatever the encoding.
+  // Broken gzip fails with an error that says so, whatever the encoding: here a header and a block of no valid type.
   {
-    const auto gzip = Write("t.csv.gz", std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00", 8) + "abc\n");
-    CHECK(Contains(ErrorOf([&] { ScanCsv(session, gzip); }), "gzip"));
+    const auto gzip = Write("t.csv.gz", std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 10) + "\xff\xff\n");
+    CHECK(Contains(ErrorOf([&] { ScanCsv(session, gzip); }), "is not valid gzip"));
     CsvReadOptions latin;
     latin.encoding = "latin-1";
-    CHECK(Contains(ErrorOf([&] { ScanCsv(session, gzip, latin); }), "gzip"));
+    CHECK(Contains(ErrorOf([&] { ScanCsv(session, gzip, latin); }), "is not valid gzip"));
   }
 
 #if !defined(_WIN32)

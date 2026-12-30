@@ -6,6 +6,7 @@
 #include <quixote/error.h>
 #include <zlib-ng.h>
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstring>
 #include <functional>
@@ -18,6 +19,8 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -78,6 +81,7 @@ class Replay final : public InOrderReader {
     if (n == out.size() || ended_) return n;
     return n + rest_->Read(out.subspan(n));
   }
+  void Stop() noexcept override { rest_->Stop(); }
 
  private:
   std::string head_;
@@ -97,6 +101,10 @@ class GzipReader final : public InOrderReader {
   ~GzipReader() override { zng_inflateEnd(&stream_); }
   GzipReader(const GzipReader&) = delete;
   GzipReader& operator=(const GzipReader&) = delete;
+  void Stop() noexcept override {
+    stopped_.store(true, std::memory_order_relaxed);
+    raw_->Stop();
+  }
 
   uint64_t Read(std::span<char> out) override {
     uint64_t given = 0;
@@ -111,8 +119,14 @@ class GzipReader final : public InOrderReader {
           SkipZeros();
           break;
         }
-        if (!Have(2) || in_[at_ + 1] != static_cast<char>(0x8b) || in_[at_] != static_cast<char>(0x1f)) Trailing();
-        if (zng_inflateReset(&stream_) != Z_OK) Invalid();
+        if (!Have(2) || in_[at_ + 1] != static_cast<char>(0x8b) || in_[at_] != static_cast<char>(0x1f)) {
+          Trailing();
+          break;
+        }
+        if (zng_inflateReset(&stream_) != Z_OK) {
+          Invalid();
+          break;
+        }
         between_ = false;
       }
       if (at_ == end_) Have(1);
@@ -128,11 +142,15 @@ class GzipReader final : public InOrderReader {
         between_ = true;
       } else if (status == Z_BUF_ERROR || (status == Z_OK && at_ == end_ && raw_ended_ && stream_.avail_out)) {
         // No progress without more input, of which there is none.
-        if (at_ == end_ && raw_ended_) Fail("ends inside its gzip data");
+        if (at_ == end_ && raw_ended_) {
+          Fail("ends inside its gzip data");
+          break;
+        }
       } else if (status == Z_MEM_ERROR) {
         throw std::bad_alloc();
       } else if (status != Z_OK) {
         Invalid();
+        break;
       }
     }
     return given;
@@ -158,18 +176,21 @@ class GzipReader final : public InOrderReader {
   void SkipZeros() {
     for (;;) {
       for (; at_ < end_; ++at_)
-        if (in_[at_] != 0) Trailing();
+        if (in_[at_] != 0) return Trailing();
       if (!Have(1)) break;
     }
     done_ = true;
   }
-  [[noreturn]] void Fail(const std::string& what) {
+  // A stopped read ends early, which is no fault of the input. Read returns what it has then.
+  void Fail(const std::string& what) {
+    if (stopped_.load(std::memory_order_relaxed)) {
+      done_ = true;
+      return;
+    }
     throw EngineError(ErrorCode::Invalid, "CSV file '" + path_ + "' " + what);
   }
-  [[noreturn]] void Invalid() {
-    Fail(std::string("is not valid gzip: ") + (stream_.msg ? stream_.msg : "the inflater failed"));
-  }
-  [[noreturn]] void Trailing() { Fail("has bytes after its gzip data that are neither zeros nor another gzip member"); }
+  void Invalid() { Fail(std::string("is not valid gzip: ") + (stream_.msg ? stream_.msg : "the inflater failed")); }
+  void Trailing() { Fail("has bytes after its gzip data that are neither zeros nor another gzip member"); }
 
   std::unique_ptr<InOrderReader> raw_;
   std::string path_;
@@ -177,6 +198,7 @@ class GzipReader final : public InOrderReader {
   std::vector<char> in_;
   uint64_t at_ = 0, end_ = 0;
   bool raw_ended_ = false, between_ = false, done_ = false;
+  std::atomic<bool> stopped_{false};
 };
 
 // Inflates the input if it starts with the bytes 1f 8b.
@@ -208,38 +230,25 @@ class InOrderInput final : public CsvInput {
   }
   bool InOrder() const override { return true; }
 
-  std::string_view Head(uint64_t bytes) override {
+  std::string Head(uint64_t bytes) override {
     std::lock_guard lock(mutex_);
     if (started_) throw EngineError(ErrorCode::Internal, "CSV input '" + path_ + "' was sampled after its scan started");
-    if (head_.size() < bytes && !ended_) {
-      // A file that can be opened again is read from its start; it keeps nothing open between passes.
-      std::unique_ptr<InOrderReader> fresh;
-      InOrderReader* reader = nullptr;
-      if (open_) {
-        fresh = Decoded(open_(), path_);
-        reader = fresh.get();
-        head_.clear();
-      } else {
-        if (!reader_) reader_ = Decoded(std::move(once_), path_);
-        reader = reader_.get();
-      }
-      while (head_.size() < bytes && !ended_) {
-        const uint64_t old = head_.size();
-        const uint64_t want = std::min(bytes - old, std::max<uint64_t>(old, uint64_t{64} << 10));
-        head_.resize(old + want);
-        const uint64_t got = reader->Read({head_.data() + old, want});
-        head_.resize(old + got);
-        ended_ = got < want;
-      }
+    // A file that can be opened again is read from its start each time, and keeps nothing between passes.
+    if (open_) {
+      std::string head;
+      bool ended = false;
+      Fill(*Decoded(open_(), path_), head, ended, bytes);
+      return head;
     }
-    return std::string_view(head_).substr(0, std::min<uint64_t>(bytes, head_.size()));
+    if (!reader_) reader_ = Decoded(std::move(once_), path_);
+    Fill(*reader_, head_, ended_, bytes);
+    return head_.substr(0, std::min<uint64_t>(bytes, head_.size()));
   }
 
   std::unique_ptr<InOrderReader> Start() override {
     std::lock_guard lock(mutex_);
     if (open_) {
       started_ = true;
-      head_ = std::string();
       return Decoded(open_(), path_);
     }
     if (started_)
@@ -251,6 +260,18 @@ class InOrderInput final : public CsvInput {
   }
 
  private:
+  // Reads into `head` until it has `bytes` bytes or the input ends.
+  static void Fill(InOrderReader& reader, std::string& head, bool& ended, uint64_t bytes) {
+    while (head.size() < bytes && !ended) {
+      const uint64_t old = head.size();
+      const uint64_t want = std::min(bytes - old, std::max<uint64_t>(old, uint64_t{64} << 10));
+      head.resize(old + want);
+      const uint64_t got = reader.Read({head.data() + old, want});
+      head.resize(old + got);
+      ended = got < want;
+    }
+  }
+
   const std::string path_;
   std::mutex mutex_;
   std::unique_ptr<InOrderReader> once_;    // until it is first read
@@ -338,10 +359,11 @@ class HandleReader final : public InOrderReader {
   HandleReader(HANDLE handle, std::string path, bool pipe) : handle_(handle), path_(std::move(path)), pipe_(pipe) {}
   uint64_t Read(std::span<char> out) override {
     uint64_t given = 0;
-    while (given < out.size() && !ended_) {
+    while (given < out.size() && !ended_ && !stopped_.load(std::memory_order_acquire)) {
       DWORD got = 0;
       if (!win32::TransferAt(false, handle_.value, offset_, out.data() + given, win32::Chunk(out.size() - given), &got)) {
         const DWORD error = GetLastError();
+        if (stopped_.load(std::memory_order_acquire)) break;
         if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) {
           ended_ = true;
           break;
@@ -359,9 +381,15 @@ class HandleReader final : public InOrderReader {
     }
     return given;
   }
+  // Cancels the transfer that waits. One that starts after the flag is set does not start.
+  void Stop() noexcept override {
+    stopped_.store(true, std::memory_order_release);
+    CancelIoEx(handle_.value, nullptr);
+  }
 
  private:
   Handle handle_;
+  std::atomic<bool> stopped_{false};
   std::string path_;
   bool pipe_;
   bool ended_ = false;
@@ -433,16 +461,30 @@ class FileInput final : public CsvInput {
   Version version_;
 };
 
-// Reads a descriptor in order, and closes it.
+// Reads a descriptor in order, and closes it. A read waits together with a pipe that Stop writes to, so that a query
+// that has its rows does not wait for a writer that is silent.
 class DescriptorReader final : public InOrderReader {
  public:
-  DescriptorReader(int fd, std::string path) : fd_(fd), path_(std::move(path)) {}
+  DescriptorReader(int fd, std::string path) : fd_(fd), path_(std::move(path)) {
+    int ends[2];
+    if (::pipe(ends) < 0) Fail(path_);
+    wake_read_.value = ends[0];
+    wake_write_.value = ends[1];
+    for (int end : ends)
+      if (::fcntl(end, F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(end, F_SETFL, O_NONBLOCK) < 0) Fail(path_);
+  }
   uint64_t Read(std::span<char> out) override {
     uint64_t given = 0;
     while (given < out.size()) {
+      if (const int ready = Wait(); ready < 0) {
+        if (errno == EINTR) continue;
+        Fail(path_);
+      } else if (ready == 0) {
+        break;  // stopped
+      }
       const ssize_t got = ::read(fd_.value, out.data() + given, std::min<uint64_t>(out.size() - given, uint64_t{1} << 30));
       if (got < 0) {
-        if (errno == EINTR) continue;
+        if (errno == EINTR || errno == EAGAIN) continue;
         Fail(path_);
       }
       if (got == 0) break;
@@ -450,10 +492,34 @@ class DescriptorReader final : public InOrderReader {
     }
     return given;
   }
+  void Stop() noexcept override {
+    const char byte = 0;
+    [[maybe_unused]] const auto written = ::write(wake_write_.value, &byte, 1);
+  }
 
  private:
+  // 1 when the descriptor has bytes or has ended, 0 when stopped, -1 on an error.
+  int Wait() {
+#if defined(__APPLE__)
+    // macOS's poll never reports that the writer of a named pipe closed it; select does. A descriptor that select cannot
+    // take is read without waiting for a stop.
+    if (fd_.value >= FD_SETSIZE || wake_read_.value >= FD_SETSIZE) return 1;
+    fd_set ready;
+    FD_ZERO(&ready);
+    FD_SET(fd_.value, &ready);
+    FD_SET(wake_read_.value, &ready);
+    if (::select(std::max(fd_.value, wake_read_.value) + 1, &ready, nullptr, nullptr, nullptr) < 0) return -1;
+    return FD_ISSET(wake_read_.value, &ready) ? 0 : 1;
+#else
+    pollfd waits[2] = {{fd_.value, POLLIN, 0}, {wake_read_.value, POLLIN, 0}};
+    if (::poll(waits, 2, -1) < 0) return -1;
+    return waits[1].revents ? 0 : 1;
+#endif
+  }
+
   Descriptor fd_;
   std::string path_;
+  Descriptor wake_read_{-1}, wake_write_{-1};
 };
 #endif
 
@@ -467,7 +533,7 @@ std::shared_ptr<CsvInput> CsvInput::FromStream(std::string bytes, std::string na
   return std::make_shared<InOrderInput>(name, std::make_unique<MemoryReader>(std::move(bytes)));
 }
 
-std::string_view CsvInput::Head(uint64_t) {
+std::string CsvInput::Head(uint64_t) {
   throw EngineError(ErrorCode::Internal, "CSV input '" + path() + "' is read at any offset");
 }
 

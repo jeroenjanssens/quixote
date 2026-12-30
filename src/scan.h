@@ -203,7 +203,8 @@ class ScanPlan {
   // columns must not leave them out without a word.
   virtual std::shared_ptr<const UnreadColumns> unread() const { return nullptr; }
   virtual const char* ProfileName() const { return "Scan"; }
-  // Whether the application reads any of the files. Then a stage tells its ScanState when to stop.
+  // Whether the application reads any of the files, or another reads them that can wait as long, such as the writer of
+  // a pipe. Then a stage tells its ScanState when to stop.
   virtual bool ReadsHostFiles() const { return false; }
   // Two execution-local views may reuse pages when the first scan feeds the
   // build side of a join and the second scans the same open file afterwards.

@@ -21,6 +21,8 @@ class InOrderReader {
   // Fills `out` from where the last read ended. Returns how many bytes it gave, fewer than out.size() only at the end
   // of the input. Throws FileError if the input cannot be read, and EngineError if its gzip is not valid.
   virtual uint64_t Read(std::span<char> out) = 0;
+  // Nobody needs more bytes: a read that waits for them, and every later one, ends with what it has. From any thread.
+  virtual void Stop() noexcept {}
 };
 
 class CsvInput {
@@ -45,8 +47,8 @@ class CsvInput {
   // Whether the input is read only in order, from the start. Such input has no size, and size and Read are not used.
   virtual bool InOrder() const { return false; }
   // Of input read in order: its first `bytes` bytes, fewer only if it ends before. Planning may ask again, for any
-  // number of bytes, until Start.
-  virtual std::string_view Head(uint64_t bytes);
+  // number of bytes, until Start. Input that can be read only once keeps them for Start; other input keeps nothing.
+  virtual std::string Head(uint64_t bytes);
   // Of input read in order: a reader from its start. Throws EngineError if the input can be read only once and was.
   virtual std::unique_ptr<InOrderReader> Start();
 };
