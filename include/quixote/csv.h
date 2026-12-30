@@ -39,12 +39,14 @@ struct CsvReadOptions {
 // Sniffs the file now; its rows are read when the query runs. The file must stay as it is while a query made from
 // it runs, which the scan checks. A file that starts with the bytes 1f 8b is gzip, whatever its name, and is inflated
 // as it is read. A path that can be read only once, such as /dev/stdin or a named pipe, is sampled now and read in
-// order when the query runs, so its writer must stay until then, and a query over it runs only once.
+// order when the query runs, so its writer must stay until then, and a query over it runs only once. A path may also
+// be a directory, which stands for its .csv files, or a glob pattern with *, ? or [...]; both give their files sorted
+// by path.
 QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::string& path, CsvReadOptions options = {});
-// The rows of several files, one after another. All must have the same column names. A column gets the type it
-// would get if the files were one: integers beside fractions make DOUBLE only while a double holds every sampled
-// integer exactly, and VARCHAR otherwise; a file without a value in the column does not count; and a type given in
-// `types` wins in every file.
+// The rows of several paths, one after another, in their order. All files must have the same column names. A column
+// gets the type it would get if the files were one: integers beside fractions make DOUBLE only while a double holds
+// every sampled integer exactly, and VARCHAR otherwise; a file without a value in the column does not count; and a
+// type given in `types` wins in every file.
 QUIXOTE_EXPORT Query ScanCsv(const Session& session, const std::vector<std::string>& paths,
                              CsvReadOptions options = {});
 // How to write CSV. The names are those of DuckDB's COPY ... (FORMAT CSV).

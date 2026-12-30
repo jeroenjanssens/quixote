@@ -96,8 +96,9 @@ writer must stay until the query runs, and the query can run only once.
 ## Several files
 
 Pass a list, a directory or a glob such as `data/*.csv` to `scan_csv`,
-`ScanCsv` or `read_csv` to read the files one after another, sorted by path. A
-directory gives its `.csv` files. In SQL, `FROM 'data/*.csv'` reads a glob as
+`ScanCsv` or `read_csv` to read the files one after another. A list keeps its
+order, and a directory, which gives its `.csv` files, or a glob gives its files
+sorted by path. In SQL, `FROM 'data/*.csv'` reads a glob as
 CSV, but `FROM 'data/'` reads a directory as Parquet; write `read_csv('data/')`
 for one of CSV files. The files must have the same column names. A column gets the type it
 would get if the files were one file.

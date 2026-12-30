@@ -923,6 +923,8 @@ void Bind(nb::module_& module) {
       return std::make_unique<PyQuery>(ScanCsv(*self.value, paths, std::move(read)), self.value);
     }, "path"_a, "options"_a,
        "Scan a CSV file, or several with the same columns, one after another.\n"
+       "A path may be a file, a directory, which stands for its .csv files, or a glob pattern; the last two give\n"
+       "their files sorted by path, and the paths of a list keep their order.\n"
        "The options are those of SQL's read_csv: delim, quote, escape, comment, header, nullstr,\n"
        "allow_quoted_nulls, types, all_varchar, strict_mode, null_padding, encoding, sample_size and max_line_size.\n"
        "Each one left out is sniffed. The file is sniffed now; its rows are read when the query runs.")
