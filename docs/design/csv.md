@@ -2,7 +2,7 @@
 type: Explanation
 title: "CSV and the command line"
 description: "Contracts for reading and writing CSV and for the quixote command-line program."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-29T14:00:00Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-29T14:00:00Z" }
 ---
 
 # CSV and the command line
@@ -105,8 +105,7 @@ That bounds what each context reads, however long the stretch is.
 Reading happens in two passes over each chunk:
 
 1. **Pass 1, from both states.** A context claims a chunk and runs the
-   machine from both start states in one sweep: the SIMD quote mask gives one
-   run, and its complement the other. Each run records its end state, its
+   machine from both start states. Each run records its end state, its
    number of rows and of lines (counted as the machine ends them: `\r\n` once,
    a lone `\r` once), the offsets of its first and last row end, the line on
    which its open row started, the number of fields of the row it starts in
@@ -206,16 +205,22 @@ pipeline's default order window.
 
 ### SIMD
 
-The SIMD classifier finds `"`, the delimiter, `\n` and `\r` in 64-byte blocks
-on NEON and AVX2, and computes quote masks with a carry-less multiplication
-(PMULL or PCLMUL). Quote parity equals the state machine only when every quote
-in a block opens a field, closes one, or is doubled inside one. The classifier
-checks that per block and per run, and hands a block that fails for one run to
-the scalar machine for that run only. The run from the wrong state usually
-fails at its first quote and then stops, so in the default strict mode it
-costs little. With `strict_mode=false` it does not stop, and such a file may
-take the scalar machine for one of the runs. A scalar machine handles everything and is the reference. Tests
-check that both agree at every boundary and tail.
+The machine is written once and has two fast routes, which look at 64 bytes at
+a time (`src/csv/block.h`: SSE2 on x86-64, NEON on AArch64, plain C++
+elsewhere). Outside quotes and comments, a block gives the positions of delimiters
+and line feeds, and unquoted fields and rows are taken from those until the
+first byte that needs more thought: a quote, a lone `\r` or the start of a
+comment. The machine takes that byte itself, and blocks go on once it is
+outside quotes and comments again. Inside a quoted field or a comment, it skips to the next byte that can
+end it. A run that only counts looks at the line ends and counts the delimiters
+between them.
+
+`Run<false>` leaves both routes out and is the reference. A test compares the
+two on random texts, with every start state, dialect option and row limit.
+
+There is no quote mask by carry-less multiplication, as the plan had. The files
+measured so far do not need one; a file with every field quoted has not been
+measured.
 
 ### Errors
 
@@ -287,7 +292,9 @@ dedicated host. Inflating runs on the I/O thread that reads, not under an
 atomic token on a CPU context. A pipe is read with `StartIO`, not
 `StartHostCall`, so a writer that never writes holds an I/O thread until the
 query stops. And a read waits until its chunk is full or the input ends, so the
-rows of a slow writer wait for 8 MiB of them.
+rows of a slow writer wait for 8 MiB of them. Chunks of a file are 512 KiB, but
+smaller ones here made gzip input slower: each has to be handed from the thread
+that reads to one that parses.
 
 `/dev/stdin` is CSV and is read once as a stream, also when standard input is
 redirected from a regular file: opening it again would give the descriptor, not
@@ -301,7 +308,8 @@ checks that the file's size, modification time and inode are those seen when
 the query was planned, before and after it reads, and the path is checked again
 after each chunk, so a file renamed over the path counts as a change too. A
 file that grows during a query is an error. Opening costs a system call for
-each chunk of 8 MiB.
+each chunk of 512 KiB. A chunk of that size stays in a core's cache from the
+first pass to the second. With 8 MiB, many threads waited for memory.
 
 ### Gzip
 
@@ -458,6 +466,12 @@ Every buffer of the scan is charged to the query's budget. A chunk's bytes are
 released once pass 2 has converted its rows. A row that goes on past its chunk
 is read again from the input, so no chunk holds bytes for another.
 
+A batch has as many rows as an index of 256 KiB has room for, with 16 bytes for
+each field that the query uses. Values take a short route when they are what
+most values are: at most 15 digits with or without a point, or text in a batch
+that is all ASCII. Everything else goes to the parsers under [Types](#types),
+and a test checks that the short routes agree with them.
+
 The sniffer's sample is read when the query is planned, outside of any query,
 so it may be at most the session's query memory; a larger whole-file sample
 is a resource error that suggests a number of rows. The sniffer keeps the text
@@ -468,7 +482,9 @@ fit, not the values themselves.
 
 The CSV writer is a `QuerySink`. Its preparation contexts format slices of
 batches in parallel, and the ordered I/O context writes them in the query's
-order as they come. A context takes the next slice under the writer's lock, which
+order as they come. At most eight contexts prepare: they keep the one that
+writes busy, and with more, waking those that wait took more time than they
+saved. A context takes the next slice under the writer's lock, which
 numbers it, and formats it outside of the lock. No context does per-row work
 while it holds a lock.
 
@@ -492,7 +508,8 @@ nothing waits to be written, so a write goes on with any memory that holds one.
 - NULL is an empty field. An empty text is `""`. In a one-column result a NULL
   is an empty line.
 - `DOUBLE` and `REAL` use the shortest digits that read back as the same value,
-  with `.0` on an integral value (`7.0`), as Quixote casts them to text. NaN and
+  with `.0` on an integral value (`7.0`), as Quixote casts them to text. A value
+  with at most six decimals is written by a shorter route that gives the same. NaN and
   the infinities are `nan`, `inf` and `-inf`.
 - Integers, decimals, booleans, dates, times, timestamps and BLOBs are written
   as Quixote casts them to text.
@@ -597,6 +614,8 @@ echo "SELECT 1" | quixote
   end, removes the spill directory, and exits with 130. Work that has not ended
   a second later, such as a read of a stdin where no data comes, is left to the
   exit.
+- On Linux a pipe on stdout is made 1 MiB, the most that any user gets, so that
+  a write waits for the reader less often.
 - `--version` prints the version, and `--help` the options.
 - On Windows the program takes its arguments as UTF-16 (`wmain`) and converts
   them to UTF-8, sets stdout to binary so that rows end in `\n`, sets the

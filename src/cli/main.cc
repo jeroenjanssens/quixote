@@ -41,6 +41,7 @@
 
 #include "win32.h"
 #else
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -389,6 +390,11 @@ int Run(int argc, char** argv) {
 #else
   // A closed stdout is EPIPE from write(), not a signal that ends the program.
   signal(SIGPIPE, SIG_IGN);
+#ifdef F_SETPIPE_SZ
+  // Linux gives a pipe 64 KiB, and a write waits each time that is full. This is the most that it gives any user; the call
+  // fails, and changes nothing, when stdout is no pipe.
+  fcntl(1, F_SETPIPE_SZ, 1 << 20);
+#endif
 #endif
   const Arguments args = Parse(argc, argv);
 

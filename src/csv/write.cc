@@ -4,6 +4,7 @@
 #include "csv/write.h"
 
 #include <algorithm>
+#include <cmath>
 #include <charconv>
 #include <cstring>
 #include <deque>
@@ -12,6 +13,7 @@
 
 #include "batch.h"
 #include "cast_text.h"
+#include "digits.h"
 #include "memory.h"
 #include "output_file.h"
 #include "pipeline.h"
@@ -27,8 +29,9 @@
 
 namespace quixote::detail::csv {
 namespace {
-// StartSink gives no more preparation contexts than the runtime has CPUs.
-constexpr size_t kMostPreparations = 1024;
+// Contexts that format. One writes what they make, and these are enough to keep it busy; each wake of the query wakes all
+// of them that wait, so more cost time. StartSink gives no more than the runtime has CPUs.
+constexpr size_t kMostPreparations = 8;
 // About the most text of the rows that a context formats at once, and that one write gets. With little memory, a
 // sixteenth of the query's memory, but not less than the least.
 constexpr uint64_t kSliceBytes = 256 << 10, kLeastSliceBytes = 4 << 10;
@@ -103,12 +106,15 @@ class Formatter {
     for (const auto& field : schema.fields) row_bytes_ += MostWidth(field.type);
   }
 
-  void Header(std::pmr::string& out) const {
+  std::string Header() const {
+    std::string text;
     for (size_t i = 0; i < schema_.fields.size(); ++i) {
-      if (i) out += delim_;
-      Text(schema_.fields[i].name, out);
+      if (i) text += delim_;
+      const auto& name = schema_.fields[i].name;
+      std::string field(2 * name.size() + 2 + kSlack, '\0');
+      text.append(field.data(), Text(name, field.data()));
     }
-    out += '\n';
+    return text + '\n';
   }
 
   // The most bytes that rows [begin, begin + count) of the batch can take: text can have each quote doubled, and the
@@ -138,58 +144,110 @@ class Formatter {
     return low;
   }
 
-  void Rows(const Batch& batch, uint64_t begin, uint64_t count, std::pmr::string& out) const {
+  // Writes the rows at `out`, which has room for MostBytes and kSlack more. Returns the end of their text.
+  char* Rows(const Batch& batch, uint64_t begin, uint64_t count, char* out, std::pmr::memory_resource* memory) const {
     const auto columns = Columns(batch);
     for (uint64_t row = begin; row < begin + count; ++row) {
       for (size_t i = 0; i < columns.size(); ++i) {
-        if (i) out += delim_;
-        Value(schema_.fields[i].type, columns[i], row, out);
+        if (i) *out++ = delim_;
+        out = Value(schema_.fields[i].type, columns[i], row, out, memory);
       }
-      out += '\n';
+      *out++ = '\n';
     }
+    return out;
   }
+
+  // What a value may write past the end of its text, before the next one goes there.
+  static constexpr uint64_t kSlack = 64;
 
  private:
+  static constexpr uint64_t kOnes = 0x0101'0101'0101'0101;
+  static uint64_t HasByte(uint64_t word, char c) {
+    const uint64_t x = word ^ (kOnes * static_cast<unsigned char>(c));
+    return (x - kOnes) & ~x & (kOnes * 0x80);
+  }
+
   // Quoted when it holds the delimiter, a quote or a line break, starts or ends with a space, or is empty: an empty
   // field is NULL.
-  void Text(std::string_view text, std::pmr::string& out) const {
+  char* Text(std::string_view text, char* out) const {
+    const size_t size = text.size();
     bool quote = text.empty() || text.front() == ' ' || text.back() == ' ';
-    if (!quote)
-      for (const char c : text)
-        if (c == delim_ || c == '"' || c == '\n' || c == '\r') {
-          quote = true;
-          break;
-        }
-    if (!quote) {
-      out.append(text);
-      return;
+    if (!quote && size >= 8) {
+      // Copies words of eight bytes, the last of which can overlap the one before, and looks at each.
+      uint64_t found = 0;
+      const auto copy = [&](size_t at) {
+        uint64_t word;
+        std::memcpy(&word, text.data() + at, 8);
+        std::memcpy(out + at, &word, 8);
+        found |= HasByte(word, delim_) | HasByte(word, '"') | HasByte(word, '\n') | HasByte(word, '\r');
+      };
+      for (size_t at = 0; at + 8 < size; at += 8) copy(at);
+      copy(size - 8);
+      quote = found != 0;
+    } else if (!quote) {
+      for (size_t at = 0; at < size; ++at) {
+        const char c = out[at] = text[at];
+        quote |= c == delim_ || c == '"' || c == '\n' || c == '\r';
+      }
     }
-    out += '"';
+    if (!quote) return out + size;
+    *out++ = '"';
     for (const char c : text) {
-      if (c == '"') out += '"';
-      out += c;
+      if (c == '"') *out++ = '"';
+      *out++ = c;
     }
-    out += '"';
+    *out++ = '"';
+    return out;
   }
 
-  // A value that is not text, which can hold the delimiter only if check_all_.
-  void Plain(std::string_view text, std::pmr::string& out) const {
-    if (check_all_ && text.find(delim_) != std::string_view::npos) {
-      out += '"';
-      out.append(text);
-      out += '"';
-    } else {
-      out.append(text);
-    }
+  // Ends a value at [begin, end) that is not text, which can hold the delimiter only if check_all_.
+  char* Plain(char* begin, char* end) const {
+    if (!check_all_ || std::find(begin, end, delim_) == end) return end;
+    std::memmove(begin + 1, begin, static_cast<size_t>(end - begin));
+    *begin = '"';
+    end[1] = '"';
+    return end + 2;
   }
 
-  void Value(const Type& type, const Column& column, uint64_t row, std::pmr::string& out) const {
-    if (column.validity.size() && !Bit(column.validity, column.offset + row)) return;
-    char buffer[64];
-    const auto put = [&](size_t size) { Plain(std::string_view(buffer, size), out); };
-    const auto integer = [&](auto value) { put(static_cast<size_t>(std::to_chars(buffer, buffer + sizeof(buffer), value).ptr - buffer)); };
+  // A double as FormatFloat writes it. One with few digits, such as a price, is a whole number divided by a power of ten:
+  // with at most 15 digits, the fewest that give the same double are its shortest text.
+  static char* Double(double value, char* out) {
+    static constexpr double kPowers[] = {1e1, 1e2, 1e3, 1e4, 1e5, 1e6};
+    static constexpr uint64_t kWhole[] = {10, 100, 1'000, 10'000, 100'000, 1'000'000};
+    const double size = std::fabs(value);
+    if (size >= 1e-3 && size < 1e9) {
+      for (int places = 1; places <= 6; places += places == 2 ? 2 : 1) {
+        const auto number = static_cast<uint64_t>(size * kPowers[places - 1] + 0.5);
+        if (static_cast<double>(number) / kPowers[places - 1] != size) continue;
+        if (std::signbit(value)) *out++ = '-';
+        out = PutNumber(out, number / kWhole[places - 1]);
+        *out++ = '.';
+        PutFewDigits(out, number % kWhole[places - 1], places);
+        // Zeros at the end are not of the shortest text, but one digit stays.
+        while (places > 1 && out[places - 1] == '0') --places;
+        return out + places;
+      }
+    }
+    return out + FormatFloat(value, out);
+  }
+
+  char* Value(const Type& type, const Column& column, uint64_t row, char* out, std::pmr::memory_resource* memory) const {
+    if (column.validity.size() && !Bit(column.validity, column.offset + row)) return out;
+    const auto integer = [&](auto value) {
+      char* at = out;
+      auto size = static_cast<uint64_t>(value);
+      if (value < 0) {
+        *at++ = '-';
+        size = 0 - size;
+      }
+      return Plain(out, PutNumber(at, size));
+    };
     switch (type.id()) {
-      case TypeId::Boolean: return Plain(Bit(column.values, column.offset + row) ? "true" : "false", out);
+      case TypeId::Boolean: {
+        const bool flag = Bit(column.values, column.offset + row);
+        std::memcpy(out, flag ? "true\0" : "false", 5);
+        return Plain(out, out + (flag ? 4 : 5));
+      }
       case TypeId::Int8: return integer(Load<int8_t>(column, row));
       case TypeId::Int16: return integer(Load<int16_t>(column, row));
       case TypeId::Int32: return integer(Load<int32_t>(column, row));
@@ -198,26 +256,26 @@ class Formatter {
       case TypeId::UInt16: return integer(Load<uint16_t>(column, row));
       case TypeId::UInt32: return integer(Load<uint32_t>(column, row));
       case TypeId::UInt64: return integer(Load<uint64_t>(column, row));
-      case TypeId::Float32: return put(FormatFloat(Load<float>(column, row), buffer));
-      case TypeId::Float64: return put(FormatFloat(Load<double>(column, row), buffer));
+      case TypeId::Float32: return Plain(out, out + FormatFloat(Load<float>(column, row), out));
+      case TypeId::Float64: return Plain(out, Double(Load<double>(column, row), out));
       case TypeId::Decimal128: {
         // A scan can keep small decimals in 4 or 8 bytes.
         __int128 value;
         if (column.value_width == 4) value = Load<int32_t>(column, row);
         else if (column.value_width == 8) value = Load<int64_t>(column, row);
         else value = Load<__int128>(column, row);
-        return put(FormatDecimal(value, type.scale(), buffer));
+        return Plain(out, out + FormatDecimal(value, type.scale(), out));
       }
       case TypeId::Date32: case TypeId::kTime32:
-        return put(FormatTemporal(Load<int32_t>(column, row), type, buffer));
+        return Plain(out, out + FormatTemporal(Load<int32_t>(column, row), type, out));
       case TypeId::kDate64: case TypeId::Timestamp: case TypeId::kTime64:
-        return put(FormatTemporal(Load<int64_t>(column, row), type, buffer));
+        return Plain(out, out + FormatTemporal(Load<int64_t>(column, row), type, out));
       case TypeId::Utf8: case TypeId::kLargeUtf8: case TypeId::Binary: case TypeId::kLargeBinary: {
         const auto begin = OffsetAt(column, row), end = OffsetAt(column, row + 1);
         const std::string_view bytes(reinterpret_cast<const char*>(column.values.data()) + begin, end - begin);
         if (type.is_text()) return Text(bytes, out);
         // In memory of the query, as the rest of the text.
-        std::pmr::string blob(FormattedBlobSize(bytes), '\0', out.get_allocator());
+        std::pmr::string blob(FormattedBlobSize(bytes), '\0', memory);
         FormatBlob(bytes, blob.data());
         return Text(blob, out);
       }
@@ -234,15 +292,16 @@ class Formatter {
 
 class Writer final : public QuerySink {
  public:
-  Writer(std::shared_ptr<BudgetResource> resource, uint64_t limit, Schema schema, std::shared_ptr<WriteFile> file,
-         const CsvWriteOptions& options, size_t preparations)
-      : resource_(std::move(resource)), schema_(std::move(schema)), formatter_(schema_, options),
+  Writer(std::shared_ptr<QueryBudget> budget, std::shared_ptr<BudgetResource> resource, uint64_t limit, Schema schema,
+         std::shared_ptr<WriteFile> file, const CsvWriteOptions& options, size_t preparations)
+      : budget_(std::move(budget)), resource_(std::move(resource)), schema_(std::move(schema)), formatter_(schema_, options),
         file_(std::move(file)), window_(2 * std::max<size_t>(preparations, 1)), most_bytes_(limit / 4),
         slice_bytes_(std::clamp<uint64_t>(most_bytes_ / 4, kLeastSliceBytes, kSliceBytes)) {
     if (options.header) {
-      std::pmr::string header(resource_.get());
-      formatter_.Header(header);
-      slots_.emplace_back(Formatted(std::move(header), 0));
+      const std::string header = formatter_.Header();
+      auto text = MutableBuffer::Allocate(budget_, header.size());
+      std::memcpy(text.data(), header.data(), header.size());
+      slots_.emplace_back(Formatted{std::move(text), header.size(), 0});
       ++taken_;
     }
   }
@@ -255,12 +314,15 @@ class Writer final : public QuerySink {
     std::optional<Batch> batch;
     uint64_t number = 0, begin = 0, rows = 0, bound = 0;
     bool took = false;  // a batch of the producers, whose place they can fill again
-    bool at_end = false;
+    bool at_end = false, wake = false;
     {
       std::scoped_lock lock(mutex_, output.mutex);
       if (eof_) return InvokeResult::Finished;
       const uint64_t outstanding = taken_ - written_;
-      if (outstanding >= window_) return InvokeResult::Waiting;
+      if (outstanding >= window_) {
+        blocked_ = true;
+        return InvokeResult::Waiting;
+      }
       if (!carry_) {
         if (output.batch) {
           carry_ = std::move(output.batch);
@@ -281,6 +343,7 @@ class Writer final : public QuerySink {
         // What is formatted and not yet written, and what is being formatted, stay within a quarter of the query's
         // memory. One slice is always taken when nothing waits to be written.
         if (outstanding && held_ + formatting_bytes_ + most > most_bytes_) {
+          blocked_ = true;
           if (!took) return InvokeResult::Waiting;
         } else {
           batch = *carry_;
@@ -294,21 +357,26 @@ class Writer final : public QuerySink {
           slots_.emplace_back();
         }
       }
+      // A wake is for every context of the query that waits, so it is only for news: room for the producers' next batch,
+      // rows for another formatter, or the end.
+      wake = took || carry_ || at_end;
     }
-    query.Wake();
+    if (wake) query.Wake();
     if (!batch) return at_end ? InvokeResult::Finished : InvokeResult::Waiting;
     // Its text never grows past the bound, so it is never copied.
-    std::pmr::string text(resource_.get());
-    text.reserve(bound);
-    formatter_.Rows(*batch, begin, rows, text);
+    auto text = MutableBuffer::Allocate(budget_, bound + Formatter::kSlack);
+    char* const first = reinterpret_cast<char*>(text.data());
+    const auto size = static_cast<uint64_t>(formatter_.Rows(*batch, begin, rows, first, resource_.get()) - first);
     batch.reset();
     {
       std::lock_guard lock(mutex_);
       formatting_bytes_ -= bound;
-      held_ += text.capacity();
-      slots_[number - popped_].emplace(std::move(text), rows);
+      held_ += text.size();
+      slots_[number - popped_].emplace(Formatted{std::move(text), size, rows});
+      // The writer waits for the first slot. One that writes looks at the next when it is done.
+      wake = number == popped_ && !in_flight_;
     }
-    query.Wake();
+    if (wake) query.Wake();
     return InvokeResult::Ready;
   }
 
@@ -326,17 +394,24 @@ class Writer final : public QuerySink {
       lock.unlock();
       query.StartIO(index, [this, &query, chunk = std::move(chunk)]() mutable {
         if (cancelled_) throw EngineError(ErrorCode::Cancelled, "CSV write cancelled");
-        if (!chunk->text.empty()) file_->Write(std::as_bytes(std::span(chunk->text.data(), chunk->text.size())));
+        if (chunk->size) file_->Write(std::span<const std::byte>(chunk->text.data(), chunk->size));
         if (auto* op = ProfileScope::Current()) op->Output(chunk->rows);
-        const auto bytes = chunk->text.capacity();
+        const auto bytes = chunk->text.size();
         chunk.reset();
+        bool wake = false;
         {
           std::lock_guard done(mutex_);
           in_flight_ = false;
           ++written_;
           held_ -= std::min<uint64_t>(held_, bytes);
+          // This context goes on by itself. Formatters that waited for room get it once half of it is free, not one
+          // slice at a time.
+          if (blocked_ && (taken_ == written_ || (taken_ - written_ <= window_ / 2 && held_ + formatting_bytes_ <= most_bytes_ / 2))) {
+            blocked_ = false;
+            wake = true;
+          }
         }
-        query.Wake();
+        if (wake) query.Wake();
       });
       return InvokeResult::Waiting;
     }
@@ -365,11 +440,12 @@ class Writer final : public QuerySink {
 
  private:
   struct Formatted {
-    Formatted(std::pmr::string value, uint64_t count) : text(std::move(value)), rows(count) {}
-    std::pmr::string text;
+    MutableBuffer text;
+    uint64_t size = 0;  // of the text in it
     uint64_t rows = 0;
   };
 
+  std::shared_ptr<QueryBudget> budget_;
   std::shared_ptr<BudgetResource> resource_;
   Schema schema_;
   Formatter formatter_;
@@ -386,6 +462,7 @@ class Writer final : public QuerySink {
   std::optional<Batch> carry_;
   uint64_t carry_offset_ = 0;
   bool eof_ = false, in_flight_ = false, published_ = false;
+  bool blocked_ = false;  // a formatter found no room
   std::atomic<bool> cancelled_{false};
 };
 
@@ -414,7 +491,7 @@ SinkExecution StartWrite(const Query& query, std::shared_ptr<WriteFile> file, co
   return QueryAccess::StartSink(query, [file = std::move(file), options](const Schema& schema, std::shared_ptr<QueryBudget> budget, size_t preparations) {
     auto resource = std::make_shared<BudgetResource>(budget);
     const auto limit = budget->state()->limit;
-    return std::allocate_shared<Writer>(ResourceAllocator<Writer>(resource), resource, limit, schema, file, options, preparations);
+    return std::allocate_shared<Writer>(ResourceAllocator<Writer>(resource), budget, resource, limit, schema, file, options, preparations);
   }, kMostPreparations, execution, {.profile_name = "CsvWrite"});
 }
 }  // namespace quixote::detail::csv
