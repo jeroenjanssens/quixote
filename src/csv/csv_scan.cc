@@ -62,13 +62,13 @@ struct Planned {
   }
 };
 
-// Line terminators in bytes, counted as the machine ends lines: \r\n once, a lone \r once.
 // a + b, or the largest number if that is more: max_line_size may be that.
 uint64_t SaturatingAdd(uint64_t a, uint64_t b) {
   constexpr uint64_t most = std::numeric_limits<uint64_t>::max();
   return a > most - b ? most : a + b;
 }
 
+// Line terminators in bytes, counted as the machine ends lines: \r\n once, a lone \r once.
 uint64_t CountLines(const char* data, uint64_t size) {
   uint64_t lines = 0;
   for (uint64_t i = 0; i < size; ++i) {

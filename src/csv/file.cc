@@ -356,40 +356,61 @@ class FileInput final : public CsvInput {
 // Reads a handle in order, and closes it. A pipe ignores the offset.
 class HandleReader final : public InOrderReader {
  public:
-  HandleReader(HANDLE handle, std::string path, bool pipe) : handle_(handle), path_(std::move(path)), pipe_(pipe) {}
+  HandleReader(HANDLE handle, std::string path, bool pipe)
+      : handle_(handle), stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)), path_(std::move(path)), pipe_(pipe) {
+    if (!stop_.value) {
+      stop_.value = INVALID_HANDLE_VALUE;
+      Fail(path_);
+    }
+  }
+  // Each transfer waits together with the stop event, which stays set, so that a stop before a transfer starts ends
+  // it too.
   uint64_t Read(std::span<char> out) override {
     uint64_t given = 0;
-    while (given < out.size() && !ended_ && !stopped_.load(std::memory_order_acquire)) {
+    while (given < out.size() && !ended_) {
+      OVERLAPPED request{};
+      request.Offset = static_cast<DWORD>(offset_);
+      request.OffsetHigh = static_cast<DWORD>(offset_ >> 32);
+      request.hEvent = win32::ThreadEvent();
+      if (!request.hEvent) Fail(path_);
       DWORD got = 0;
-      if (!win32::TransferAt(false, handle_.value, offset_, out.data() + given, win32::Chunk(out.size() - given), &got)) {
-        const DWORD error = GetLastError();
-        if (stopped_.load(std::memory_order_acquire)) break;
-        if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) {
-          ended_ = true;
-          break;
+      const BOOL started = ::ReadFile(handle_.value, out.data() + given, win32::Chunk(out.size() - given), nullptr,
+                                      &request);
+      DWORD error = started ? ERROR_SUCCESS : GetLastError();
+      bool stopped = false;
+      if (started || error == ERROR_IO_PENDING) {
+        if (!started) {
+          const HANDLE waits[2] = {request.hEvent, stop_.value};
+          if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+            stopped = true;
+            CancelIoEx(handle_.value, &request);
+          }
         }
-        Fail(path_, error);
+        // Waits until the buffer is no longer in use, also after a cancel.
+        error = GetOverlappedResult(handle_.value, &request, &got, TRUE) ? ERROR_SUCCESS : GetLastError();
       }
+      offset_ += got;
+      given += got;
+      if (stopped || error == ERROR_OPERATION_ABORTED) break;
+      if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) {
+        ended_ = true;
+        break;
+      }
+      if (error != ERROR_SUCCESS) Fail(path_, error);
       // A pipe ends only when it breaks: a read of no bytes is a writer's empty write. A file, a console or another
       // device ends with a read of no bytes.
       if (got == 0 && !pipe_) {
         ended_ = true;
         break;
       }
-      offset_ += got;
-      given += got;
     }
     return given;
   }
-  // Cancels the transfer that waits. One that starts after the flag is set does not start.
-  void Stop() noexcept override {
-    stopped_.store(true, std::memory_order_release);
-    CancelIoEx(handle_.value, nullptr);
-  }
+  void Stop() noexcept override { SetEvent(stop_.value); }
 
  private:
   Handle handle_;
-  std::atomic<bool> stopped_{false};
+  Handle stop_;
   std::string path_;
   bool pipe_;
   bool ended_ = false;
