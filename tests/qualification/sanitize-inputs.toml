@@ -7,12 +7,19 @@ objects = ["ninja", "-C", "$native_build", "-t", "inputs"]
 reserve_bytes = 1073741824
 build_timeout = 1200
 timeout = 300
-include_regex = "^(interchange|c_stream|brotli_codec|parquet_decode|parquet_delta_native|parquet_delta_portable|parquet_split_streams_native|parquet_split_streams_portable|parquet_strings|parquet_late_dictionary|parquet_coded_text|parquet_rejected_pages|parquet_footer|parquet_hidden_rows|parquet_table_columns|parquet_missing_columns|parquet_wider_types|parquet_files|parquet_host_file|utf8_check|table_source|cancellation|cancellation_parallel|sql/.*|sql_stress/.*|sql_memory/.*|sql_stress_memory/.*|sancho/.*|sancho_stress/.*|sancho_memory/.*|sancho_stress_memory/.*)$$"
+include_regex = "^(interchange|c_stream|brotli_codec|csv_tokenizer|csv_values|csv_sniff|csv_file|csv_scan|csv_api|cli|parquet_decode|parquet_delta_native|parquet_delta_portable|parquet_split_streams_native|parquet_split_streams_portable|parquet_strings|parquet_late_dictionary|parquet_coded_text|parquet_rejected_pages|parquet_footer|parquet_hidden_rows|parquet_table_columns|parquet_missing_columns|parquet_wider_types|parquet_files|parquet_host_file|utf8_check|table_source|cancellation|cancellation_parallel|sql/.*|sql_stress/.*|sql_memory/.*|sql_stress_memory/.*|sancho/.*|sancho_stress/.*|sancho_memory/.*|sancho_stress_memory/.*)$$"
 
 [ctest.targets]
 interchange_test = ["interchange"]
 c_stream_consumer = ["c_stream"]
 brotli_codec_test = ["brotli_codec"]
+csv_tokenizer_test = ["csv_tokenizer"]
+csv_values_test = ["csv_values"]
+csv_sniff_test = ["csv_sniff"]
+csv_file_test = ["csv_file"]
+csv_scan_test = ["csv_scan"]
+csv_api_test = ["csv_api"]
+cli_test = ["cli"]
 parquet_decode_test = ["parquet_decode"]
 parquet_delta_native_test = ["parquet_delta_native"]
 parquet_delta_portable_test = ["parquet_delta_portable"]
