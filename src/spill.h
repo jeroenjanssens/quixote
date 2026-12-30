@@ -30,7 +30,8 @@ class SpillDirectory {
   // Sets `full` if it fails because the disk or a quota is full.
   SpillHandle Create(bool* full = nullptr) const;
  private:
-  void Open() const;
+  // Sets `full` as Create() does.
+  void Open(bool* full) const;
   SpillHandle CreateOpen(bool* full) const;
   std::filesystem::path path_;
   mutable std::once_flag opened_;

@@ -85,9 +85,9 @@ SpillDirectory::SpillDirectory(const std::filesystem::path& path, Later) {
   if (error) DirectoryError("create directory", path, error.value());
 }
 SpillDirectory::SpillDirectory(const std::filesystem::path& path) : SpillDirectory(path, Later{}) {
-  std::call_once(opened_, [this] { Open(); });
+  std::call_once(opened_, [this] { Open(nullptr); });
 }
-void SpillDirectory::Open() const {
+void SpillDirectory::Open(bool* full) const {
   std::error_code error;
   std::filesystem::path prefix = path_.root_path();
   for (const auto& part : path_.relative_path()) {
@@ -97,13 +97,16 @@ void SpillDirectory::Open() const {
     if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) LinkError(prefix, path_);
   }
   std::filesystem::create_directories(path_, error);
-  if (error) DirectoryError("create directory", path_, error.value());
-  CloseHandle(Native(CreateOpen(nullptr)));  // Check the same create operation used by queries.
+  if (error) {
+    if (full) *full = IsFull(static_cast<DWORD>(error.value()));
+    DirectoryError("create directory", path_, error.value());
+  }
+  CloseHandle(Native(CreateOpen(full)));  // Check the same create operation used by queries.
 }
 SpillDirectory::~SpillDirectory() = default;
 
 SpillHandle SpillDirectory::Create(bool* full) const {
-  std::call_once(opened_, [this] { Open(); });
+  std::call_once(opened_, [this, full] { Open(full); });
   return CreateOpen(full);
 }
 
@@ -140,9 +143,9 @@ SpillDirectory::SpillDirectory(const std::filesystem::path& path, Later) : path_
     throw EngineError(ErrorCode::Invalid, "spill directory contains a null character");
 }
 SpillDirectory::SpillDirectory(const std::filesystem::path& path) : SpillDirectory(path, Later{}) {
-  std::call_once(opened_, [this] { Open(); });
+  std::call_once(opened_, [this] { Open(nullptr); });
 }
-void SpillDirectory::Open() const {
+void SpillDirectory::Open(bool* full) const {
   const auto& path = path_;
   constexpr int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY;
   fd_ = open(path.is_absolute() ? "/" : ".", flags);
@@ -154,7 +157,10 @@ void SpillDirectory::Open() const {
       prefix /= part;
       int child = openat(fd_, part.c_str(), flags);
       if (child < 0 && errno == ENOENT) {
-        if (mkdirat(fd_, part.c_str(), 0700) < 0 && errno != EEXIST) DirectoryError("create directory", prefix);
+        if (mkdirat(fd_, part.c_str(), 0700) < 0 && errno != EEXIST) {
+          if (full) *full = IsFull(errno);
+          DirectoryError("create directory", prefix);
+        }
         child = openat(fd_, part.c_str(), flags);
       }
       if (child < 0) {
@@ -166,7 +172,7 @@ void SpillDirectory::Open() const {
       close(fd_);
       fd_ = child;
     }
-    close(CreateOpen(nullptr));  // Check the same create/unlink operation used by queries.
+    close(CreateOpen(full));  // Check the same create/unlink operation used by queries.
   } catch (...) {
     close(fd_);
     fd_ = -1;
@@ -178,7 +184,7 @@ SpillDirectory::~SpillDirectory() {
 }
 
 int SpillDirectory::Create(bool* full) const {
-  std::call_once(opened_, [this] { Open(); });
+  std::call_once(opened_, [this, full] { Open(full); });
   return CreateOpen(full);
 }
 

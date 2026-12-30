@@ -259,11 +259,13 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(locked);
     std::filesystem::permissions(locked, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
     Expect(Sql("SELECT 1 AS a", {"TMPDIR=" + locked.string()}), 0, "a\n1\n", "an unwritable TMPDIR");
-    // The directory is made at the first spill, so a query that spills says why it cannot.
-    const auto spill = Start({.args = {"--memory-limit", "64MB", "-c",
-                                       "SELECT count(*) AS n FROM (SELECT md5(range::VARCHAR) AS h FROM range(3000000) ORDER BY h)"},
-                              .env = {"TMPDIR=" + locked.string()}});
-    CHECK(spill.status == 1 && Contains(spill.err, std::filesystem::canonical(locked).string()));
+    // The directory is made at the first spill, so a query that spills says why it cannot. Root can write there.
+    if (geteuid() != 0) {
+      const auto spill = Start({.args = {"--memory-limit", "64MB", "-c",
+                                         "SELECT count(*) AS n FROM (SELECT md5(range::VARCHAR) AS h FROM range(3000000) ORDER BY h)"},
+                                .env = {"TMPDIR=" + locked.string()}});
+      CHECK(spill.status == 1 && Contains(spill.err, std::filesystem::canonical(locked).string()));
+    }
     std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
   }
 
