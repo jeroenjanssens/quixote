@@ -49,6 +49,8 @@ constexpr uint64_t kReadStep = uint64_t{64} << 10;
 // for memory. Input read in order has one reader at a time, which hands over fewer and larger chunks.
 constexpr uint64_t kFileChunkBytes = uint64_t{512} << 10, kOrderedChunkBytes = uint64_t{8} << 20;
 constexpr uint64_t kIndexBytes = uint64_t{256} << 10;
+// The table of a file's chunks is made at once. This many take about 13 MB; a file of more than 16 GiB has larger chunks.
+constexpr uint64_t kMostChunks = 32768;
 
 // What the plan knows, shared by every scan of it.
 struct Planned {
@@ -103,6 +105,8 @@ struct Chunk {
   std::atomic<bool> done{false};  // pass 2 has converted what it will
   uint64_t begin = 0, end = 0;    // absolute
   bool last = false;              // ends at the end of the input
+  // No line starts in its nominal range, so it is empty. Resolution says where it is: at the end of the one before it.
+  bool hollow = false;
   // [begin, end), until pass 2 gives the chunk back. Of input read in order, until every chunk before it is given back
   // too: a row that starts in an earlier chunk is read from here.
   Buffer bytes;
@@ -453,7 +457,8 @@ class State final : public ScanState {
   // Finds where chunk k starts and ends, and reads its bytes, on an I/O thread. A boundary is right after \n, or after
   // a \r that no \n follows. Chunk k ends where chunk k + 1 starts: at the first boundary at or after its nominal start.
   // A boundary is never needed further than max_line_size past that: no line is longer, so a stretch without one
-  // fails in that line, and the chunk is cut a little after where it does.
+  // fails in that line, and the chunk is cut a little after where it does. A chunk that a line covers whole is empty, and
+  // does not look for the end of that line: the chunk where it starts does.
   void Read(Context& c, uint64_t k) {
     const auto& plan = *plan_;
     const uint64_t most = plan.sniffed.dialect.max_line_size;
@@ -473,6 +478,17 @@ class State final : public ScanState {
         const char before = bytes[p - 1 - from];
         return before == '\n' || (before == '\r' && bytes[p - from] != '\n');
       };
+      if (k > 0 && k + 1 < plan.chunks && most >= nominal_end - nominal_begin) {
+        uint64_t p = nominal_begin;
+        while (p < nominal_end && !boundary(p)) ++p;
+        if (p == nominal_end) {
+          chunks_[k].hollow = true;
+          c.read_buffer = MutableBuffer::Allocate(budget_, 1);
+          c.read_skip = c.read_size = 0;
+          plan.input->CheckUnchanged();
+          return;
+        }
+      }
       // The start of the chunk whose nominal start is n: nothing if the bytes read do not decide it yet.
       auto start_of = [&](uint64_t n) -> std::optional<uint64_t> {
         if (n >= plan.size) return plan.size;
@@ -535,6 +551,11 @@ class State final : public ScanState {
       while (r < Total() && r < exist_.load(std::memory_order_acquire) && !resolver_.failed() &&
              chunks_[r].tokenized.load(std::memory_order_seq_cst)) {
         auto& chunk = chunks_[r];
+        if (chunk.hollow) {
+          chunk.begin = chunk.end = chunks_[r - 1].end;
+          chunk.last = chunks_[r - 1].last;
+          for (auto& run : chunk.runs) Shift(run, chunk.begin);
+        }
         chunk.first_line = line_base_;
         const Start before = resolver_.state();
         chunk.start = resolver_.Add(chunk.begin, chunk.end, chunk.runs[0], chunk.runs[1], chunk.last);
@@ -1273,7 +1294,7 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
   auto planned = std::make_shared<Planned>();
   planned->input = std::move(input);
   planned->options = options;
-  planned->chunk_bytes = settings.chunk_bytes ? settings.chunk_bytes : planned->input->InOrder() ? kOrderedChunkBytes : kFileChunkBytes;
+  planned->chunk_bytes = settings.chunk_bytes ? settings.chunk_bytes : kOrderedChunkBytes;
   // A sample of a number of rows is cut to fit; one of the whole file cannot be.
   const bool whole_file = options.sample_bytes == CsvOptions::kWholeFile;
   const std::string where = "CSV file '" + planned->input->path() + "'";
@@ -1307,6 +1328,7 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
   planned->input->Read(0, {sample.data(), sample.size()});
   plan({sample.data(), sample.size()}, sample_size == planned->size);
   const uint64_t rows_start = planned->sniffed.rows_start;
+  if (!settings.chunk_bytes) planned->chunk_bytes = std::max(kFileChunkBytes, planned->size / kMostChunks + 1);
   planned->chunks =
       rows_start >= planned->size ? 0 : (planned->size - rows_start + planned->chunk_bytes - 1) / planned->chunk_bytes;
   return std::make_shared<Plan>(std::move(planned));

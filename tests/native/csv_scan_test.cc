@@ -292,6 +292,43 @@ void NamedCases() {
       Same(Read(text, unbounded, 1000, 4, {}, false, false, source), want, "unbounded long row");
   }
 
+  // A line over many chunks is read by the chunk that it starts in. The others do not each look for its end. They are
+  // empty, whatever comes before and after them: short rows, another long line, a long quoted field, or the end.
+  {
+    Running("lines longer than many chunks");
+    constexpr uint64_t chunk = uint64_t{64} << 10;
+    const std::string filler(size_t{3} << 20, 'y');
+    std::string few;
+    for (int i = 0; i < 1000; ++i) few += "1,x\n";
+    const std::vector<std::string> bodies{
+        few + "2," + filler + "\n" + few,        "2," + filler + "\n3," + filler + "\n4,z\n", few + "2," + filler,
+        few + "2,\"" + filler + "\"\n" + few,    few + "2,\"a\n" + filler + "\nb\"\n" + few,   "2," + filler + "\r\n3,z\r\n"};
+    for (const auto& body : bodies) {
+      const std::string text = "a,b\n" + body;
+      auto input = std::make_shared<CountingInput>(text);
+      const auto got = RunQuery(input, {.header = true}, chunk, 4, {}, {}, input.get());
+      const auto want = Read(text, {.header = true}, uint64_t{64} << 20, 1);
+      CHECK(got.error.empty() && want.error.empty() && got.rows == want.rows);
+      if (input->bytes > 8 * text.size()) std::cerr << input->bytes << " bytes read of " << text.size() << '\n';
+      CHECK(input->bytes <= 8 * text.size());
+      const auto count = Read(text, {.header = true}, chunk, 4, {}, true);
+      CHECK(count.rows == std::vector<std::string>{std::to_string(want.rows.size())});
+    }
+    // The errors, and their lines, are those of one chunk also after such a line.
+    for (const std::string end : {"5,\"open\n", "5,\"a\"b\n", "5,6,7\n", "5,\xff\n"})
+      for (const auto& body : bodies) {
+        if (body.back() != '\n') continue;
+        const std::string text = "a,b\n" + body + end;
+        const auto want = Read(text, {.header = true, .sample_bytes = 1000}, uint64_t{64} << 20, 1);
+        const auto got = Read(text, {.header = true, .sample_bytes = 1000}, chunk, 4);
+        CHECK(!want.error.empty() && got.error == want.error);
+      }
+    const std::string text = "a,b\n" + bodies[0];
+    const auto want = Read(text, {.header = true, .max_line_size = 1 << 20}, uint64_t{64} << 20, 1);
+    CHECK(Contains(want.error, "line 1002 is longer than"));
+    CHECK(Read(text, {.header = true, .max_line_size = 1 << 20}, chunk, 4).error == want.error);
+  }
+
   // Errors name the line, in file order, for every chunk size.
   {
     Running("errors with their lines");

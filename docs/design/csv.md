@@ -100,7 +100,9 @@ next line-terminator byte. A chunk that has none merges with the next one.
 The search for that byte stops `max_line_size` bytes past the nominal end. No
 row and no comment line may be longer, so a stretch without a terminator fails
 in the line that holds it, before the cut, and nothing past the cut is used.
-That bounds what each context reads, however long the stretch is.
+That bounds what each context reads, however long the stretch is. A chunk that
+one line covers whole is empty, and is recorded as such without a search: only
+the chunk in which that line starts reads to its end.
 
 Reading happens in two passes over each chunk:
 
@@ -309,7 +311,8 @@ the query was planned, before and after it reads, and the path is checked again
 after each chunk, so a file renamed over the path counts as a change too. A
 file that grows during a query is an error. Opening costs a system call for
 each chunk of 512 KiB. A chunk of that size stays in a core's cache from the
-first pass to the second. With 8 MiB, many threads waited for memory.
+first pass to the second. With 8 MiB, many threads waited for memory. A file of
+more than 16 GiB has larger chunks, so that there are at most 32,768.
 
 ### Gzip
 
