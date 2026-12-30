@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #if defined(_WIN32)
 #include "win32.h"
 #else
@@ -124,10 +125,21 @@ class PipeWriter {
 };
 #endif
 
+// A thread that says why it failed, on Windows too.
+template <class F>
+std::thread Start(F body) {
+  return std::thread([body = std::move(body)] {
+#if defined(_WIN32)
+    ReportUncaught();
+#endif
+    body();
+  });
+}
+
 // What a read gives that is stopped `wait` after it began, while its writer stays silent. Without a stop it never ends.
 std::string ReadStopped(InOrderReader& reader, std::chrono::milliseconds wait) {
   std::string got;
-  std::thread read([&] { got = ReadAll(reader); });
+  std::thread read = Start([&] { got = ReadAll(reader); });
   std::this_thread::sleep_for(wait);
   reader.Stop();
   read.join();
@@ -141,7 +153,7 @@ void StopTest(const fs::path& folder) {
   // The stop comes while the read waits, or at about the time it starts.
   for (int i = 0; i < 100; ++i) {
     PipeWriter writer(folder, "stop" + std::to_string(i));
-    std::thread write([&] {
+    std::thread write = Start([&] {
       writer.Connect();
       writer.Write(text);
     });
@@ -158,7 +170,7 @@ void StopTest(const fs::path& folder) {
   {
     PipeWriter writer(folder, "stop_gzip");
     const auto bytes = quixote::test::Gzip(text);
-    std::thread write([&] {
+    std::thread write = Start([&] {
       writer.Connect();
       writer.Write(bytes.substr(0, bytes.size() - 4));
     });
@@ -276,7 +288,7 @@ int main() {
     const std::string bytes = gzip ? quixote::test::Gzip(expected) : expected;
     auto pipe = std::make_unique<PipeWriter>(folder, gzip ? "pipe_gzip.csv" : "pipe.csv");
     const std::string path = pipe->path();
-    std::thread writer([&] {
+    std::thread writer = Start([&] {
       pipe->Connect();
       for (size_t at = 0; at < bytes.size(); at += 7777) pipe->Write(bytes.substr(at, 7777));
       pipe.reset();
