@@ -576,11 +576,12 @@ bool SameWindowFrame(const WindowAst& a, const WindowAst& b, const std::vector<C
 std::string ExprDefaultName(const ExprAst& ast, const std::vector<ColumnRef>& cols);
 // The name of an output, before one that repeats it gets another.
 std::string OutputName(const SelectItemAst& item, const std::vector<ColumnRef>& cols);
-// Replaces each star with the columns it selects, after EXCLUDE and REPLACE. Fails with ResourceLimit
+// Replaces each star with the columns it selects, after EXCLUDE, REPLACE and RENAME. Fails with ResourceLimit
 // once the columns it would yield pass sql_max_expanded_columns, so a star over a wide input (or stars
 // multiplied through nested views) cannot build an unbounded SELECT list outside the memory budget.
+// `renamed`, if given, gets for each item of the result whether a RENAME named it.
 std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& items,
-                                             const std::vector<ColumnRef>& cols);
+                                             const std::vector<ColumnRef>& cols, std::vector<bool>* renamed = nullptr);
 
 // Split top-level AND conjuncts / OR disjuncts into flat lists.
 void SplitConjuncts(const ExprAst& ast, std::vector<const ExprAst*>& out);
@@ -616,6 +617,10 @@ std::vector<bool> RepeatedOutputs(const std::vector<std::string>& names, const s
 // are different expressions. `names` holds the names as the query wrote them.
 void RequireOneOutput(const ExprAst& key, bool distinct_on, const std::vector<std::string>& names,
                       const std::vector<bool>& repeats);
+// The names that the stars of `items` give with RENAME are aliases too, but exist only once the stars are expanded.
+// Whether a star gives the name `folded` (folded to lower case), and the renamed columns as items under their new names.
+bool RenamesTo(const std::vector<SelectItemAst>& items, std::string_view folded);
+std::vector<SelectItemAst> RenamedItems(const std::vector<SelectItemAst>& items, const std::vector<ColumnRef>& input);
 std::optional<ExprAst> ResolveWhereAliases(const SelectAst& sel, const std::vector<ColumnRef>& input);
 // All of them at once for a correlated subquery, whose names must be settled before the
 // remaining ones are looked up in the outer query.

@@ -426,9 +426,10 @@ not go together raise `TypeError`, as in `[1, 2]::VARCHAR`.
   AS name)` changes one in place. `SELECT * RENAME (a AS id)` gives a column
   another name. All three work after `t.*` too, in this order. `EXCLUDE (t.id)`
   removes the column of one table only, and `RENAME (t.id AS key)` renames it. A
-  column can be in only one of the three lists.
-- `s.*` gives each field of the struct column `s` as a column, with `EXCLUDE` and
-  `REPLACE` as after a table. In `REPLACE`, write the field with its struct:
+  column can be in only one of the three lists. A new name is an alias of the
+  `SELECT` list, so `WHERE`, `ORDER BY` and the rest of the query can use it.
+- `s.*` gives each field of the struct column `s` as a column, with `EXCLUDE`,
+  `REPLACE` and `RENAME` as after a table. In `REPLACE`, write the field with its struct:
   `s.* REPLACE (s.a * 10 AS a)`. If a table is called `s` too, `s.*` means the table.
 - `FROM t` selects every column, and `FROM t SELECT a WHERE b > 1` puts the
   tables first. `TABLE t` is the PostgreSQL spelling of `FROM t`.
@@ -437,7 +438,7 @@ not go together raise `TypeError`, as in `[1, 2]::VARCHAR`.
 - `REPLACE` is an error when its name fits several columns, such as the `id` of two
   joined tables. DuckDB replaces the first and drops the others.
 
-Not supported yet: `* RENAME`, `* EXCEPT (a)`, `* LIKE` and `COLUMNS(...)`.
+Not supported yet: `* EXCEPT (a)`, `* LIKE` and `COLUMNS(...)`.
 
 ### Function names
 

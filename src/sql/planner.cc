@@ -2149,8 +2149,9 @@ static std::pair<const ColumnRef*, std::vector<ColumnRef>> FieldsOfStar(const Ex
 }
 
 std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& items,
-                                             const std::vector<ColumnRef>& cols) {
+                                             const std::vector<ColumnRef>& cols, std::vector<bool>* renamed_items) {
   std::vector<SelectItemAst> out;
+  if (renamed_items) renamed_items->clear();
   for (const auto& it : items) {
     if (it.expr.kind == ExprKind::Star) {
       const std::string fq = detail::FoldAscii(it.expr.qualifier);
@@ -2229,6 +2230,7 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
           Fail(it.expr.pos, "SELECT * expands to more than " + std::to_string(sql_max_expanded_columns) +
                                 " columns; name the columns to read, or select from fewer or narrower inputs",
                ErrorCode::ResourceLimit);
+        if (renamed_items) renamed_items->push_back(rename(c).has_value());
         out.push_back(std::move(expanded));
       }
       if (matched == 0) {
@@ -2245,6 +2247,7 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
         if (!renamed[i]) Fail(it.rename[i].pos, "no column '" + it.rename[i].text + "' in RENAME to rename");
       }
     } else {
+      if (renamed_items) renamed_items->push_back(false);
       out.push_back(it);
     }
   }

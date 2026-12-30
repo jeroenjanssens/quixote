@@ -56,6 +56,61 @@ id int64  b utf8    c decimal128(2, 1)
 1         x         2.5
 3         y         4.5
 
+# A new name is an alias of the SELECT list, also in WHERE. A column of the input still wins over an alias, here b.
+query
+SELECT * RENAME (a AS id) FROM t WHERE id = 1
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+
+query
+SELECT c FROM (SELECT * RENAME (a AS b) FROM t WHERE b = 'y')
+----
+c decimal128(2, 1)
+4.5
+
+# The fields of a struct too.
+query
+SELECT s.* RENAME (a AS b) FROM (SELECT {'a': 1, 'c': 2} AS s UNION ALL SELECT {'a': 3, 'c': 4}) WHERE b = 3
+----
+b int64  c int64
+3        4
+
+# In a subquery, a new name wins over a column of the query around it, as an alias does: here ORDER BY v takes the
+# renamed w, not the outer v.
+statement ok
+CREATE TABLE outer_rows AS SELECT * FROM (VALUES (1, 100), (2, 200)) v(k, v)
+
+statement ok
+CREATE TABLE inner_rows AS SELECT * FROM (VALUES (1, 30), (1, 10), (1, 20), (2, 5), (2, 7)) w(k, w)
+
+query
+SELECT o.k, x.v AS smallest FROM outer_rows o, LATERAL (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k = o.k ORDER BY v LIMIT 1) x ORDER BY o.k
+----
+k int64  smallest int64
+1        10
+2        5
+
+query
+SELECT o.k, (SELECT count(*) FROM (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k = o.k AND v > 6)) AS n FROM outer_rows o ORDER BY o.k
+----
+k int64  n int64
+1        3
+2        1
+
+query
+SELECT o.k, (SELECT v FROM (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k = o.k ORDER BY v DESC LIMIT 1)) AS largest FROM outer_rows o ORDER BY o.k
+----
+k int64  largest int64
+1        30
+2        7
+
+query
+SELECT k FROM outer_rows o WHERE EXISTS (SELECT * RENAME (w AS x) FROM inner_rows i WHERE i.k = o.k AND x < 6 ORDER BY x) ORDER BY k
+----
+k int64
+2
+
 # Of a join: the key of USING, and one of two columns of the same name.
 query
 SELECT * RENAME (a AS id) FROM (VALUES (1)) l(a) JOIN (VALUES (1)) r(a) USING (a)

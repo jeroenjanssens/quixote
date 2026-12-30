@@ -189,10 +189,44 @@ void ResolveHavingAliases(ExprAst& having, const std::vector<SelectItemAst>& ite
   AliasRewriter{items, input, [&](const ExprAst& name) { return IsGroupKey(name, input, group_keys); }}.Rewrite(having);
 }
 
+bool RenamesTo(const std::vector<SelectItemAst>& items, std::string_view folded) {
+  return std::ranges::any_of(items, [&](const SelectItemAst& it) {
+    return std::ranges::any_of(it.rename_to, [&](const std::string& name) { return detail::FoldAscii(name) == folded; });
+  });
+}
+
+std::vector<SelectItemAst> RenamedItems(const std::vector<SelectItemAst>& items, const std::vector<ColumnRef>& input) {
+  std::vector<SelectItemAst> out;
+  for (const auto& it : items) {
+    if (it.rename.empty()) continue;
+    std::vector<bool> renamed;
+    auto expanded = ExpandSelectStars({it}, input, &renamed);
+    // Each by its name, as if written, since a subquery's planning can give its input other physical names.
+    const auto unbind = [](auto& self, ExprAst& e) -> void {
+      detail::CheckStack(e.nesting);
+      if (e.kind == ExprKind::Column) e.physical.clear();
+      for (auto& a : e.args) self(self, a);
+    };
+    for (size_t i = 0; i < expanded.size(); ++i) {
+      if (!renamed[i]) continue;
+      unbind(unbind, expanded[i].expr);
+      out.push_back(std::move(expanded[i]));
+    }
+  }
+  return out;
+}
+
+// The items with the columns that their stars rename after them, for looking up names.
+static std::vector<SelectItemAst> WithRenamed(std::vector<SelectItemAst> items, const std::vector<ColumnRef>& input) {
+  auto renamed = RenamedItems(items, input);
+  items.insert(items.end(), std::make_move_iterator(renamed.begin()), std::make_move_iterator(renamed.end()));
+  return items;
+}
+
 std::optional<ExprAst> ResolveWhereAliases(const SelectAst& sel, const std::vector<ColumnRef>& input) {
-  if (!MentionsAlias(*sel.where, sel.items)) return {};
+  auto items = WithRenamed(sel.items, input);
+  if (!MentionsAlias(*sel.where, items)) return {};
   ExprAst where = *sel.where;
-  auto items = sel.items;
   ResolveItemAliases(items, input);
   ResolveAliases(where, items, input);
   return where;
@@ -219,17 +253,19 @@ std::vector<ExprAst> ResolveGroupKeys(SelectAst& sel, const std::vector<ColumnRe
 
 SelectAst ResolveSubqueryAliases(const SelectAst& sel, const std::vector<ColumnRef>& input) {
   SelectAst out = sel;
-  if (std::ranges::all_of(sel.items, [](const auto& it) { return it.alias.empty(); })) return out;
+  if (std::ranges::all_of(sel.items, [](const auto& it) { return it.alias.empty() && it.rename.empty(); })) return out;
   ResolveItemAliases(out.items, input);
-  if (out.where) ResolveAliases(*out.where, out.items, input);
+  // The names that RENAME gives are aliases here too; the items themselves keep their stars.
+  const auto named = WithRenamed(out.items, input);
+  if (out.where) ResolveAliases(*out.where, named, input);
   // DISTINCT ON takes a bare name as an output column.
-  for (auto& d : out.distinct_on) if (!IsUnqualifiedName(d)) ResolveAliases(d, out.items, input);
+  for (auto& d : out.distinct_on) if (!IsUnqualifiedName(d)) ResolveAliases(d, named, input);
   const auto group_keys = ResolveGroupKeys(out, input);
   for (auto& w : out.windows) {
-    for (auto& p : w.spec.partition_by) ResolveAliases(p, out.items, input);
-    for (auto& o : w.spec.order_by) ResolveAliases(o.expr, out.items, input);
+    for (auto& p : w.spec.partition_by) ResolveAliases(p, named, input);
+    for (auto& o : w.spec.order_by) ResolveAliases(o.expr, named, input);
   }
-  if (out.having) ResolveHavingAliases(*out.having, out.items, input, group_keys);
+  if (out.having) ResolveHavingAliases(*out.having, named, input, group_keys);
   return out;
 }
 
@@ -244,6 +280,7 @@ static bool NamedAround(const PlannerState& st, const ExprAst& name) {
     if (HasName(from, folded)) return true;
     const auto named = [&](const SelectItemAst& it) { return detail::FoldAscii(it.alias) == folded; };
     auto items = scope.select->sel.items;
+    if (RenamesTo(items, folded)) return true;  // a column under a new name: no window, no aggregate
     if (std::ranges::none_of(items, named)) return false;
     ResolveItemAliases(items, from.empty() ? *scope.columns : from);  // the item can name another alias
     return std::ranges::any_of(items, [&](const auto& it) {
