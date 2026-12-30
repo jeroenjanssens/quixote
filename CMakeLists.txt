@@ -203,13 +203,14 @@ target_include_directories(quixote_interchange PRIVATE src third_party/nanoarrow
 target_compile_definitions(quixote_interchange PRIVATE NANOARROW_DLL=)
 target_link_libraries(quixote_interchange PUBLIC Quixote::core)
 
-# CSV reading and writing need nothing beyond the core, so they are always built.
+# CSV reading and writing need nothing beyond the core and a private inflater for gzip, so they are always built.
+include(cmake/ZlibNg.cmake)
 add_library(quixote_csv STATIC src/csv/tokenizer.cc src/csv/values.cc src/csv/sniff.cc src/csv/file.cc src/csv/csv_scan.cc
   src/csv/csv.cc src/csv/write.cc)
 add_library(Quixote::csv ALIAS quixote_csv)
 set_target_properties(quixote_csv PROPERTIES EXPORT_NAME csv)
 target_include_directories(quixote_csv PRIVATE src)
-target_link_libraries(quixote_csv PUBLIC Quixote::core)
+target_link_libraries(quixote_csv PUBLIC Quixote::core PRIVATE quixote_zlib_ng)
 if(BUILD_TESTING)
   add_executable(csv_tokenizer_test tests/native/csv_tokenizer_test.cc)
   target_include_directories(csv_tokenizer_test PRIVATE src tests/support)
@@ -227,11 +228,11 @@ if(BUILD_TESTING)
   add_test(NAME csv_sniff COMMAND csv_sniff_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/csv)
   add_executable(csv_file_test tests/native/csv_file_test.cc)
   target_include_directories(csv_file_test PRIVATE src tests/support)
-  target_link_libraries(csv_file_test PRIVATE Quixote::csv)
+  target_link_libraries(csv_file_test PRIVATE Quixote::csv quixote_zlib_ng)
   add_test(NAME csv_file COMMAND csv_file_test)
   add_executable(csv_scan_test tests/native/csv_scan_test.cc)
   target_include_directories(csv_scan_test PRIVATE src tests/support)
-  target_link_libraries(csv_scan_test PRIVATE Quixote::csv)
+  target_link_libraries(csv_scan_test PRIVATE Quixote::csv quixote_zlib_ng)
   add_test(NAME csv_scan COMMAND csv_scan_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/csv)
   add_executable(csv_api_test tests/native/csv_api_test.cc)
   target_include_directories(csv_api_test PRIVATE src tests/support)
@@ -253,8 +254,10 @@ if(BUILD_TESTING)
   set_tests_properties(csv_scan PROPERTIES LABELS csv TIMEOUT 120)
 endif()
 
-install(TARGETS quixote_core quixote_thread_pool quixote_interchange quixote_csv EXPORT QuixoteTargets
+install(TARGETS quixote_core quixote_thread_pool quixote_interchange quixote_csv quixote_zlib_ng EXPORT QuixoteTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development)
+install(FILES third_party/licenses/zlib-ng-LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/quixote/licenses
+  COMPONENT Development)
 install(DIRECTORY include/quixote DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   COMPONENT Development)
 install(EXPORT QuixoteTargets NAMESPACE Quixote::
@@ -811,6 +814,7 @@ if(QUIXOTE_BUILD_PYTHON)
     target_link_libraries(_quixote_test PRIVATE Quixote::core)
   endif()
   install(TARGETS _native LIBRARY DESTINATION quixote COMPONENT Python)
+  install(FILES third_party/licenses/zlib-ng-LICENSE.txt DESTINATION quixote/licenses COMPONENT Python)
   install(FILES third_party/nanoarrow/LICENSE.txt
     DESTINATION quixote/licenses RENAME nanoarrow-LICENSE.txt COMPONENT Python)
   install(FILES third_party/nanoarrow/NOTICE.txt

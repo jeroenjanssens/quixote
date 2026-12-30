@@ -117,7 +117,7 @@ Sniffed Sniff(std::span<const char> sample, bool whole, const CsvOptions& option
   if (StartsWith(sample, "\xEF\xBB\xBF")) start = 3;
   if (StartsWith(sample, "\xFF\xFE") || StartsWith(sample, "\xFE\xFF"))
     Fail(source, "is UTF-16; convert it to UTF-8 first");
-  if (StartsWith(sample, "\x1f\x8b")) Fail(source, "is compressed with gzip, which CSV reading cannot do yet; decompress it first");
+  if (StartsWith(sample, "\x1f\x8b")) Fail(source, "is compressed with gzip twice; decompress it once first");
   // UTF-16 without a byte order mark has a NUL in every other byte of ASCII text.
   if (!sample.empty() && std::count(sample.begin(), sample.end(), '\0') * 4 > static_cast<std::ptrdiff_t>(sample.size()))
     Fail(source, "is UTF-16 or binary; convert it to UTF-8 first");

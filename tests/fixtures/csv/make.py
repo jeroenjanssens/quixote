@@ -9,6 +9,7 @@ invalid UTF-8 stay as they are meant. .gitattributes keeps Git from changing
 them on checkout.
 """
 
+import gzip as zlib_gzip
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -86,6 +87,33 @@ FILES: dict[str, bytes] = {
                         "03:04,2024-01-02 03:04:05.123456789,2024-01-02",
                         "23:59:59.5,2024-01-02 03:04:05.1,2024-01-02 03:04:05"]).encode(),
     "leading_zeros.csv": lines(["zip", "01234", "98765"]).encode(),
+}
+
+
+def gzip(data: bytes) -> bytes:
+    """One gzip member, the same bytes on every run: no time and no name in its header."""
+    return zlib_gzip.compress(data, compresslevel=9, mtime=0)
+
+
+PLAIN = FILES["plain.csv"]
+GZIP = gzip(PLAIN)
+# The CRC is the first four of the eight bytes that end a member, its length the last four.
+CORRUPT_CRC = GZIP[:-8] + bytes(b ^ 0xFF for b in GZIP[-8:-4]) + GZIP[-4:]
+CORRUPT_LENGTH = GZIP[:-4] + bytes([GZIP[-4] ^ 1]) + GZIP[-3:]
+
+# Gzip, read whatever the name: one member, two members split inside a row, zeros after the last member, bytes that are
+# neither, and broken members.
+FILES |= {
+    "plain.csv.gz": GZIP,
+    "members.csv.gz": gzip(PLAIN[:50]) + gzip(PLAIN[50:]),
+    "zeros_after.csv.gz": GZIP + bytes(100),
+    "junk_after.csv.gz": GZIP + b"junk",
+    "zeros_then_junk.csv.gz": GZIP + bytes(10) + b"x",
+    "bad_crc.csv.gz": CORRUPT_CRC,
+    "bad_length.csv.gz": CORRUPT_LENGTH,
+    "cut.csv.gz": GZIP[: len(GZIP) // 2],
+    "gzip_without_name.data": GZIP,
+    "twice.csv.gz": gzip(GZIP),
 }
 
 

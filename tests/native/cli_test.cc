@@ -190,6 +190,26 @@ int main(int argc, char** argv) {
   }
   // A CSV file, by its path.
   Expect(Sql("SELECT count(*) AS n FROM '" + fixtures + "/plain.csv'"), 0, "n\n3\n", "a CSV file");
+  // CSV on stdin, also in gzip, which is inflated as it is read.
+  {
+    std::ifstream file(fixtures + "/plain.csv.gz", std::ios::binary);
+    const std::string gzip{std::istreambuf_iterator<char>(file), {}};
+    Expect(Start({.args = {"-c", "SELECT count(*) AS n FROM '/dev/stdin'"}, .input = gzip}), 0, "n\n3\n", "gzip on stdin");
+    Expect(Start({.args = {"-c", "SELECT count(*) AS n FROM '/dev/stdin'"}, .input = "a\n1\n2\n"}), 0, "n\n2\n",
+           "CSV on stdin");
+    // Stdin can be read only once.
+    const auto twice = Start({.args = {"-c", "SELECT count(*) AS n FROM '/dev/stdin' x, '/dev/stdin' y"}, .input = "a\n1\n"});
+    CHECK(twice.status == 1 && Contains(twice.err, "can be read only once"));
+  }
+  // A query that needs only the first rows of stdin ends without waiting for the rest, which never comes here.
+  {
+    std::string rows = "a,b\n";
+    while (rows.size() < (uint64_t{20} << 20)) rows += "1234567,abcdefgh\n";
+    const auto started = std::chrono::steady_clock::now();
+    Expect(Start({.args = {"-c", "SELECT a FROM '/dev/stdin' LIMIT 2"}, .input = rows, .hold_stdin = true}), 0,
+           "a\n1234567\n1234567\n", "the first rows of stdin");
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
+  }
   // COPY writes a file and nothing to stdout.
   {
     const auto path = (folder / "out.csv").string();

@@ -259,23 +259,32 @@ A regular uncompressed file is read with the runtime's I/O at any offset.
 Whether `mmap` or `pread` is faster for page-cached files is measured.
 
 Standard input, a FIFO, a process substitution, and a gzip file can be read
-only once, from the start. The reader buffers what the sniffer reads and
-replays it, and reads the rest in order. Such input is sampled only at its
-start. The plan owns the one-shot source: the bytes read while planning move
-into the execution, and opening the plan a second time, as a self-join of
-`/dev/stdin` would, is an error rather than an empty result.
-
-The first version reads such input whole when the plan opens it, outside the
-query's memory budget, and a query that stops early still waits for the writer
-to close. Reading in order, as below, replaces that together with gzip.
+only in order, from the start. Such input is sampled only at its start. Of
+input that can be read only once, the reader keeps what the sniffer reads and
+reads it again first, then the rest. The plan owns the one-shot source, and
+opening the plan a second time, as a self-join of `/dev/stdin` would, is an
+error rather than an empty result. A regular gzip file is opened again for
+each pass instead, and checked as a file read at any offset is, so a query may
+read it twice.
 
 Reading in order needs no dedicated context, which the pipeline could hold
-back. A context whose next chunk has not been read yet starts the read with
-`StartIO`, or with `StartHostCall` for a pipe whose writer may never write, and
-waits without holding a CPU worker. Inflating is CPU work: a context takes an
-atomic token, inflates one chunk from bytes already read, releases the token
-and wakes the query. The bytes read ahead count against the bound on work in
-progress.
+back. Chunks are read one at a time: a context claims the next chunk only once
+the one before it is read, and reads it with `StartIO`, without holding a CPU
+worker. The read takes the bytes after the end of the chunk before, then more,
+until it passes the nominal size, and ends where a chunk of a file does. Its
+buffer comes from the query's budget and grows as the input lasts, so a short
+input takes only what it needs. A row that starts in one chunk and ends in a
+later one is put together from those chunks, which stay in memory until every
+chunk before them is converted; so the bound on work in progress counts chunks
+from that frontier rather than from the last one given back. When the consumer
+stops, no more chunks are claimed, and the source closes with the scan.
+
+This departs from the plan in three ways, each left for measurement on a
+dedicated host. Inflating runs on the I/O thread that reads, not under an
+atomic token on a CPU context. A pipe is read with `StartIO`, not
+`StartHostCall`, so a writer that never writes holds an I/O thread, as the
+first version held the planner. And a read waits until its chunk is full or
+the input ends, so the rows of a slow writer wait for 8 MiB of them.
 
 `/dev/stdin` is CSV and is read once as a stream, also when standard input is
 redirected from a regular file: opening it again would give the descriptor, not
@@ -293,15 +302,20 @@ each chunk of 8 MiB.
 
 ### Gzip
 
-A file that starts with `1f 8b` is gzip, whatever its name. Until gzip can
-be read, such a file is an error that says so, whatever the encoding. It is
-inflated in
-order by whichever context holds the token, as above. Members are
+A file that starts with `1f 8b` is gzip, whatever its name, and so is a
+stream that does. It is inflated in order as it is read, as above. Members are
 read one after another, each member's CRC and length are checked, and zero
-bytes after the last member are ignored. Other bytes there are an error. The
-inflater is chosen by measurement: the Parquet reader's DEFLATE decoder made to
-stream, or a vendored zlib-ng. libdeflate does not stream. When the consumer
-stops, the producer stops.
+bytes after the last member are ignored. Other bytes there are an error, and
+so is input that ends inside a member. Gzip inside gzip is inflated once and
+then refused by name. A glob or a missing file whose name ends in `.csv.gz`,
+`.tsv.gz` or `.txt.gz` is CSV.
+
+The inflater is zlib-ng 2.3.3, vendored in `third_party/zlib-ng` and built by
+`cmake/ZlibNg.cmake` with its functions chosen when compiling: NEON and CRC32
+on Apple Silicon, the generic ones elsewhere until those are measured. Every
+external symbol is renamed with a `quixote_` prefix and hidden, so an
+application can link its own zlib. libdeflate does not stream, and the Parquet
+reader's DEFLATE decoder does not stream either.
 
 ### Dialect
 

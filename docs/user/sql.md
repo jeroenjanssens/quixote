@@ -99,9 +99,10 @@ Run `examples/sql_parquet.py` to query two files with a glob pattern:
 
 `FROM 'path'` reads a Parquet file as `FROM read_parquet('path')` does, and a CSV
 file as `FROM read_csv('path')` does. A file that starts as Parquet files do is
-Parquet. Otherwise a `.csv`, `.tsv` or `.txt` file is CSV, and so is a stream such as
-`/dev/stdin`; any other file and a directory are Parquet. A glob goes by the
-extension of its pattern. `read_csv` takes DuckDB's options, such as
+Parquet. A gzip file is CSV, inflated as it is read. Otherwise a `.csv`, `.tsv` or
+`.txt` file is CSV, also with `.gz` after it, and so is a stream such as
+`/dev/stdin`, gzip or not; any other file and a directory are Parquet. A glob goes by
+the extension of its pattern. `read_csv` takes DuckDB's options, such as
 `delim`, `header` and `types`, and `qe.scan_csv(path, **options)` does the same in
 Python. For Parquet, the path can be:
 

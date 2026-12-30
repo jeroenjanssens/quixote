@@ -800,6 +800,8 @@ void WalkGlob(const std::filesystem::path& start_dir, size_t start_seg, const st
 
 std::string FormatOfPath(const std::string& path) {
   const auto csv_extension = [&](std::string_view p) {
+    // Gzip is CSV by the name before .gz.
+    if (p.size() > 3 && FoldAscii(p.substr(p.size() - 3)) == ".gz") p.remove_suffix(3);
     const auto dot = p.find_last_of("./\\");
     if (dot == std::string_view::npos || p[dot] != '.') return false;
     const auto extension = FoldAscii(p.substr(dot));

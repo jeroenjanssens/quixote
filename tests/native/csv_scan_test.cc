@@ -6,6 +6,7 @@
 #include "query.h"
 #include "runtime_factory.h"
 #include "file_error.h"
+#include "gzip.h"
 #include "scan.h"
 #include <quixote/error.h>
 #include <quixote/query.h>
@@ -109,15 +110,27 @@ Answer RunQuery(std::shared_ptr<CsvInput> input, const CsvOptions& options, uint
 
 bool Contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
 
+// Where the text comes from: memory read at any offset, or bytes read in order, as from a pipe, as they are or in gzip.
+enum class Source { kText, kInOrder, kGzip };
+
+std::shared_ptr<CsvInput> InputOf(const std::string& text, Source source) {
+  switch (source) {
+    case Source::kText: return CsvInput::FromText(text, "test.csv");
+    case Source::kInOrder: return CsvInput::FromStream(text, "test.csv");
+    case Source::kGzip: return CsvInput::FromStream(quixote::test::Gzip(text), "test.csv");
+  }
+  return nullptr;
+}
+
 // With `stream`, the rows come from a stream, whose caller may stop early, and a count counts the rows of a constant.
 Answer Read(const std::string& text, const CsvOptions& options, uint64_t chunk, size_t threads,
-            std::optional<uint64_t> limit = {}, bool count = false, bool stream = false) {
+            std::optional<uint64_t> limit = {}, bool count = false, bool stream = false, Source source = Source::kText) {
   if (std::getenv("CSV_SCAN_TRACE"))
     std::cerr << "read chunk " << chunk << " threads " << threads << " limit " << (limit ? *limit : -1) << " count "
-              << count << " of " << text.size() << " bytes\n";
+              << count << " source " << static_cast<int>(source) << " of " << text.size() << " bytes\n";
   Answer answer;
   try {
-    auto scan = MakeCsvScan(CsvInput::FromText(text, "test.csv"), options, {.chunk_bytes = chunk});
+    auto scan = MakeCsvScan(InputOf(text, source), options, {.chunk_bytes = chunk});
     answer.schema = scan->schema();
     Session session(MakeTestRuntime({threads, 1, uint64_t{1} << 30}), uint64_t{512} << 20);
     auto query = QueryAccess::Make(session, std::make_shared<Input>(scan));
@@ -182,6 +195,16 @@ void EverywhereSame(const std::string& text, const CsvOptions& options, const st
       // A stream, whose caller may stop early, is served a little at a time.
       Same(Read(text, options, chunk, threads, {}, false, true), want, what + " stream chunk " + std::to_string(chunk));
       Same(Read(text, options, chunk, threads, {}, true, true), want_count, what + " streamed count chunk " + std::to_string(chunk));
+      // Input read in order, as it is and in gzip, as a pipe gives it.
+      for (const Source source : {Source::kInOrder, Source::kGzip}) {
+        const std::string from = source == Source::kGzip ? " gzip" : " in order";
+        Same(Read(text, options, chunk, threads, {}, false, false, source), want,
+             what + from + " chunk " + std::to_string(chunk) + " threads " + std::to_string(threads));
+        Same(Read(text, options, chunk, threads, {}, true, false, source), want_count,
+             what + from + " count chunk " + std::to_string(chunk));
+        Same(Read(text, options, chunk, threads, {}, false, true, source), want,
+             what + from + " stream chunk " + std::to_string(chunk));
+      }
     }
     for (uint64_t limit : {0, 1, 2, 5}) {
       // The rows before the limit, and no error from a row past it.
@@ -192,6 +215,8 @@ void EverywhereSame(const std::string& text, const CsvOptions& options, const st
                                                         want.rows.begin() + std::min<size_t>(limit, want.rows.size())));
       }
       Same(Read(text, options, chunk, 4, limit), expected, what + " limit " + std::to_string(limit));
+      Same(Read(text, options, chunk, 4, limit, false, false, Source::kInOrder), expected,
+           what + " in order limit " + std::to_string(limit));
     }
   }
 }
