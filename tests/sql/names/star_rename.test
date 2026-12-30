@@ -69,6 +69,13 @@ SELECT c FROM (SELECT * RENAME (a AS b) FROM t WHERE b = 'y')
 c decimal128(2, 1)
 4.5
 
+# A later item can use a new name, and WHERE an alias built on it.
+query
+SELECT * RENAME (a AS id), id + 1 AS next FROM t WHERE next = 2
+----
+id int64  b utf8    c decimal128(2, 1)  next int64
+1         x         2.5                 2
+
 # The fields of a struct too.
 query
 SELECT s.* RENAME (a AS b) FROM (SELECT {'a': 1, 'c': 2} AS s UNION ALL SELECT {'a': 3, 'c': 4}) WHERE b = 3
@@ -104,6 +111,26 @@ SELECT o.k, (SELECT v FROM (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k
 k int64  largest int64
 1        30
 2        7
+
+query
+SELECT o.k, x.n FROM outer_rows o, LATERAL (SELECT * RENAME (w AS v), v + 1 AS n FROM inner_rows i WHERE i.k = o.k) x ORDER BY o.k, x.n
+----
+k int64  n int64
+1        11
+1        21
+1        31
+2        6
+2        8
+
+query
+SELECT o.k, x.v, x.n FROM outer_rows o, LATERAL (SELECT * EXCLUDE (k) RENAME (w AS v), count(*) AS n FROM inner_rows i WHERE i.k = o.k GROUP BY v) x ORDER BY o.k, x.v
+----
+k int64  v int64  n int64
+1        10       1
+1        20       1
+1        30       1
+2        5        1
+2        7        1
 
 query
 SELECT k FROM outer_rows o WHERE EXISTS (SELECT * RENAME (w AS x) FROM inner_rows i WHERE i.k = o.k AND x < 6 ORDER BY x) ORDER BY k

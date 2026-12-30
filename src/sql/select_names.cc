@@ -216,11 +216,20 @@ std::vector<SelectItemAst> RenamedItems(const std::vector<SelectItemAst>& items,
   return out;
 }
 
-// The items with the columns that their stars rename after them, for looking up names.
-static std::vector<SelectItemAst> WithRenamed(std::vector<SelectItemAst> items, const std::vector<ColumnRef>& input) {
-  auto renamed = RenamedItems(items, input);
-  items.insert(items.end(), std::make_move_iterator(renamed.begin()), std::make_move_iterator(renamed.end()));
-  return items;
+// The items, each star followed by the columns that it renames, for looking up names: an item after the star can use
+// them, one before it cannot. `place`, if given, gets where each item is in the result.
+static std::vector<SelectItemAst> WithRenamed(const std::vector<SelectItemAst>& items, const std::vector<ColumnRef>& input,
+                                              std::vector<size_t>* place = nullptr) {
+  std::vector<SelectItemAst> out;
+  if (place) place->clear();
+  for (const auto& it : items) {
+    if (place) place->push_back(out.size());
+    out.push_back(it);
+    if (it.rename.empty()) continue;
+    auto renamed = RenamedItems({it}, input);
+    out.insert(out.end(), std::make_move_iterator(renamed.begin()), std::make_move_iterator(renamed.end()));
+  }
+  return out;
 }
 
 std::optional<ExprAst> ResolveWhereAliases(const SelectAst& sel, const std::vector<ColumnRef>& input) {
@@ -234,10 +243,11 @@ std::optional<ExprAst> ResolveWhereAliases(const SelectAst& sel, const std::vect
 
 // The expressions that `sel` groups by. The aliases in its items are resolved, and those in GROUP BY
 // are resolved here. GROUP BY takes an alias only as a whole key.
-std::vector<ExprAst> ResolveGroupKeys(SelectAst& sel, const std::vector<ColumnRef>& input) {
+std::vector<ExprAst> ResolveGroupKeys(SelectAst& sel, const std::vector<ColumnRef>& input,
+                                      const std::vector<SelectItemAst>* names) {
   std::vector<ExprAst> keys;
   auto add_key = [&](ExprAst& g) {
-    if (IsUnqualifiedName(g)) ResolveAliases(g, sel.items, input);
+    if (IsUnqualifiedName(g)) ResolveAliases(g, names ? *names : sel.items, input);
     if (g.kind == ExprKind::Number && !g.flag) {
       const int64_t at = ParseSqlInt64(g.text, g.pos);
       if (at >= 1 && static_cast<size_t>(at) <= sel.items.size()) keys.push_back(sel.items[at - 1].expr);
@@ -254,13 +264,15 @@ std::vector<ExprAst> ResolveGroupKeys(SelectAst& sel, const std::vector<ColumnRe
 SelectAst ResolveSubqueryAliases(const SelectAst& sel, const std::vector<ColumnRef>& input) {
   SelectAst out = sel;
   if (std::ranges::all_of(sel.items, [](const auto& it) { return it.alias.empty() && it.rename.empty(); })) return out;
-  ResolveItemAliases(out.items, input);
-  // The names that RENAME gives are aliases here too; the items themselves keep their stars.
-  const auto named = WithRenamed(out.items, input);
+  // The names that RENAME gives are aliases here too, from their star on; the items themselves keep their stars.
+  std::vector<size_t> place;
+  auto named = WithRenamed(out.items, input, &place);
+  ResolveItemAliases(named, input);
+  for (size_t i = 0; i < out.items.size(); ++i) out.items[i] = named[place[i]];
   if (out.where) ResolveAliases(*out.where, named, input);
   // DISTINCT ON takes a bare name as an output column.
   for (auto& d : out.distinct_on) if (!IsUnqualifiedName(d)) ResolveAliases(d, named, input);
-  const auto group_keys = ResolveGroupKeys(out, input);
+  const auto group_keys = ResolveGroupKeys(out, input, &named);
   for (auto& w : out.windows) {
     for (auto& p : w.spec.partition_by) ResolveAliases(p, named, input);
     for (auto& o : w.spec.order_by) ResolveAliases(o.expr, named, input);

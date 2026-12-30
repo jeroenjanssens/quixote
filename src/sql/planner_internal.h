@@ -602,7 +602,9 @@ bool TryApplyUncorrelatedPositiveIn(PlannerState& st, Relation& rel, const ExprA
 // key first, then an alias. Aliases inside nested subqueries are not resolved.
 void ResolveItemAliases(std::vector<SelectItemAst>& items, const std::vector<ColumnRef>& input);
 // The keys of a grouped SELECT whose stars and aliases of items are resolved, with those that name an item resolved too.
-std::vector<ExprAst> ResolveGroupKeys(SelectAst& sel, const std::vector<ColumnRef>& input);
+// A bare name is looked up in `names` if given, else in the items; a position counts the items.
+std::vector<ExprAst> ResolveGroupKeys(SelectAst& sel, const std::vector<ColumnRef>& input,
+                                      const std::vector<SelectItemAst>* names = nullptr);
 void ResolveAliases(ExprAst& expr, const std::vector<SelectItemAst>& items, const std::vector<ColumnRef>& input);
 void ResolveHavingAliases(ExprAst& having, const std::vector<SelectItemAst>& items,
                           const std::vector<ColumnRef>& input, const std::vector<ExprAst>& group_keys);
