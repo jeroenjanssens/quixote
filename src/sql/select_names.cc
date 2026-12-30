@@ -233,8 +233,11 @@ static std::vector<SelectItemAst> WithRenamed(const std::vector<SelectItemAst>& 
 }
 
 std::optional<ExprAst> ResolveWhereAliases(const SelectAst& sel, const std::vector<ColumnRef>& input) {
+  // Most statements have neither, and a copy of deep items takes stack.
+  const bool renames = std::ranges::any_of(sel.items, [](const auto& it) { return !it.rename.empty(); });
+  if (!renames && !MentionsAlias(*sel.where, sel.items)) return {};
   auto items = WithRenamed(sel.items, input);
-  if (!MentionsAlias(*sel.where, items)) return {};
+  if (renames && !MentionsAlias(*sel.where, items)) return {};
   ExprAst where = *sel.where;
   ResolveItemAliases(items, input);
   ResolveAliases(where, items, input);
