@@ -253,10 +253,22 @@ std::filesystem::path own_spill;
 
 // Ends the program: removes its own spill directory and exits, without tearing down the runtime, whose threads would
 // only be joined. Spill files are removed as they are made, so the directory is empty. On POSIX only a directory of this
-// user is removed: one of the same name that another user made stays. A COPY that is not published, which only an
-// interrupt leaves, has its temporary file removed, since its destructor does not run.
+// user is removed: one of the same name that another user made stays.
+//
+// After an interrupt a COPY may not be published, and its destructor, which removes its temporary file, does not run, so
+// the file is removed here. That can wait for a write that is stalled on a slow disk, so it runs on a thread of its own,
+// for at most 200 ms. A run that was not interrupted has published or removed every output.
 [[noreturn]] void End(int code) {
-  detail::DiscardUnpublishedFiles();
+  if (interrupted.load()) {
+    const auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread([done] {
+      detail::DiscardUnpublishedFiles();
+      done->store(true);
+    }).detach();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (!done->load() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   std::filesystem::path spill;
   {
     std::lock_guard lock(running_mutex);
