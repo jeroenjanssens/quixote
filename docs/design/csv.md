@@ -603,10 +603,12 @@ echo "SELECT 1" | quixote
   console to UTF-8, and cancels on Ctrl-C from a thread that a console handler
   starts.
 
-It is one native executable. On Linux it links the C++ runtime statically and
-glibc dynamically, built against the oldest glibc of the wheels, so that it
+It is one native executable. On Linux it links libstdc++ statically, and glibc
+and libgcc dynamically, built against the oldest glibc of the wheels, so that it
 runs where the wheels run and keeps glibc's licence obligations as they are
-for any program. On macOS it uses the system's libc++. The wheel puts the
+for any program. libgcc has to be the shared one: glibc runs the function of
+`std::call_once` and unwinds with it, so with a copy of its own an error thrown
+there would end the program. On macOS it uses the system's libc++. The wheel puts the
 executable in its scripts, so it starts without Python.
 
 ### Startup
