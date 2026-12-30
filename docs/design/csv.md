@@ -312,7 +312,7 @@ after each chunk, so a file renamed over the path counts as a change too. A
 file that grows during a query is an error. Opening costs a system call for
 each chunk of 512 KiB. A chunk of that size stays in a core's cache from the
 first pass to the second. With 8 MiB, many threads waited for memory. A file of
-more than 16 GiB has larger chunks, so that there are at most 32,768.
+more than 16 GiB has larger chunks, so that there are at most 32,767.
 
 ### Gzip
 

@@ -50,7 +50,7 @@ constexpr uint64_t kReadStep = uint64_t{64} << 10;
 constexpr uint64_t kFileChunkBytes = uint64_t{512} << 10, kOrderedChunkBytes = uint64_t{8} << 20;
 constexpr uint64_t kIndexBytes = uint64_t{256} << 10;
 // The table of a file's chunks is made at once. This many take about 13 MB; a file of more than 16 GiB has larger chunks.
-constexpr uint64_t kMostChunks = 32768;
+constexpr uint64_t kMostChunks = 32767;
 
 // What the plan knows, shared by every scan of it.
 struct Planned {
