@@ -41,7 +41,7 @@ struct Spawn {
   std::size_t read_at_most = std::string::npos;
   // Keep stdout open without reading it, as a pager does that waits for a key.
   bool hold_stdout = false;
-  // Keep stdin open without writing to it, as a terminal does where nothing is typed.
+  // Keep stdin open after the input, as a terminal does where nothing more is typed.
   bool hold_stdin = false;
   // Send SIGINT after this long, as Ctrl-C does.
   std::optional<std::chrono::milliseconds> interrupt_after;
@@ -123,7 +123,7 @@ Run Start(const Spawn& spawn) {
         const auto n = write(in_fd, spawn.input.data() + written, spawn.input.size() - written);
         if (n > 0) written += static_cast<std::size_t>(n);
         if (n <= 0 || written == spawn.input.size()) {
-          close(in_fd);
+          if (in_fd != held_in) close(in_fd);
           in_fd = -1;
         }
         continue;
@@ -316,6 +316,19 @@ int main(int argc, char** argv) {
     const auto run = Start(interrupted);
     CHECK(run.status == 130 && run.err.empty());
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
+  }
+  // An interrupted COPY to a file leaves nothing beside it. (write_stream_test removes the file of one that never ends.)
+  {
+    const auto target = folder / "interrupted.csv";
+    std::string rows = "a\n";
+    for (int i = 0; i < 200000; ++i) rows += std::to_string(i) + "\n";
+    const auto run = Start({.args = {"-c", "COPY (SELECT * FROM read_csv('/dev/stdin', header=true)) TO '" + target.string() + "'"},
+                            .input = rows, .hold_stdin = true, .interrupt_after = std::chrono::milliseconds(1000)});
+    CHECK(run.status == 130 && run.err.empty() && !std::filesystem::exists(target));
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+      if (entry.path().filename().string().starts_with("interrupted.csv")) std::fprintf(stderr, "left: %s\n", entry.path().c_str());
+      CHECK(!entry.path().filename().string().starts_with("interrupted.csv"));
+    }
   }
 
   // Ctrl-C cancels the query and exits with 130, without a message. The later statements do not run.

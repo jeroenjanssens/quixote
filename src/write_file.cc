@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 #if defined(_WIN32)
@@ -43,6 +44,20 @@ namespace {
   throw FileError(std::errc::io_error, std::string(names.format) + " write made no progress", path);
 }
 
+// The outputs that have a temporary file and are not published, for DiscardUnpublishedFiles(). An output publishes its
+// file while it holds the lock, so that a discard never removes a published file. Both happen once a file, not a row.
+class LocalWriteFile;
+struct Unpublished {
+  std::mutex mutex;
+  std::vector<LocalWriteFile*> files;
+  bool discarded = false;
+};
+// Never destroyed, since an output can end after static destructors have run.
+Unpublished& Registry() {
+  static auto* registry = new Unpublished;
+  return *registry;
+}
+
 #if defined(_WIN32)
 
 class LocalWriteFile final : public WriteFile {
@@ -53,8 +68,18 @@ class LocalWriteFile final : public WriteFile {
       throw EngineError(ErrorCode::Invalid, std::string("invalid ") + names_.format + " output path");
   }
   ~LocalWriteFile() override {
+    Forget();
     if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
     if (!temporary_.empty()) DeleteFileW(temporary_.c_str());
+  }
+  // With the lock of the registry held. The handle does not let others delete the file by its name while it is open.
+  void Discard() noexcept {
+    if (file_ == INVALID_HANDLE_VALUE) {
+      DeleteFileW(temporary_.c_str());
+      return;
+    }
+    FILE_DISPOSITION_INFO remove{TRUE};
+    SetFileInformationByHandle(file_, FileDispositionInfo, &remove, sizeof(remove));
   }
   void Write(std::span<const std::byte> bytes) override {
     ProfileScope io(ProfileScope::Current(), names_.profile, ProfilePhase::Write);
@@ -74,11 +99,14 @@ class LocalWriteFile final : public WriteFile {
     Open();
     finished_ = true;
     CheckCancelled();
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) Discarded();
     const auto target = win32::Widen(path_);
     const DWORD renamed = Rename(target);
     const auto file = std::exchange(file_, INVALID_HANDLE_VALUE);
     if (!CloseHandle(file)) FileFailed(path_);
     if (renamed == ERROR_SUCCESS) {
+      ForgetLocked();
       temporary_.clear();
       return;
     }
@@ -88,6 +116,7 @@ class LocalWriteFile final : public WriteFile {
     // the path exists, as link() does.
     if (!MoveFileExW(temporary_.c_str(), target.c_str(), overwrite_ ? MOVEFILE_REPLACE_EXISTING : 0))
       FileFailed(path_);
+    ForgetLocked();
     temporary_.clear();
   }
   void RequestCancel() noexcept override { cancelled_ = true; }
@@ -95,6 +124,28 @@ class LocalWriteFile final : public WriteFile {
   void CheckCancelled() {
     if (cancelled_ || (cancel_check_ && cancel_check_()))
       throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled");
+  }
+  [[noreturn]] void Discarded() const {
+    throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled: the program ends");
+  }
+  // Once the temporary file is ours. After a discard it is removed at once.
+  void Track() {
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) {
+      Discard();
+      Discarded();
+    }
+    Registry().files.push_back(this);
+    tracked_ = true;
+  }
+  void Forget() noexcept {
+    std::lock_guard lock(Registry().mutex);
+    ForgetLocked();
+  }
+  void ForgetLocked() noexcept {
+    if (!std::exchange(tracked_, false)) return;
+    auto& files = Registry().files;
+    files.erase(std::find(files.begin(), files.end(), this));
   }
   // Renames the open temporary file with POSIX semantics: a reader that still has the
   // replaced file open does not block publication, as with rename() elsewhere.
@@ -121,6 +172,7 @@ class LocalWriteFile final : public WriteFile {
                           FILE_ATTRIBUTE_NORMAL, nullptr);
       if (file_ != INVALID_HANDLE_VALUE) {
         temporary_ = std::move(name);
+        Track();
         return;
       }
       if (GetLastError() != ERROR_FILE_EXISTS) FileFailed(path_);
@@ -128,7 +180,7 @@ class LocalWriteFile final : public WriteFile {
   }
   std::string path_;
   std::wstring temporary_;
-  bool overwrite_, finished_ = false;
+  bool overwrite_, finished_ = false, tracked_ = false;
   HANDLE file_ = INVALID_HANDLE_VALUE;
   std::atomic<bool> cancelled_{false};
   std::function<bool()> cancel_check_;
@@ -175,9 +227,12 @@ class LocalWriteFile final : public WriteFile {
       throw EngineError(ErrorCode::Invalid, std::string("invalid ") + names_.format + " output path");
   }
   ~LocalWriteFile() override {
+    Forget();
     if (fd_ >= 0) ::close(fd_);
     if (!temporary_.empty()) ::unlink(temporary_.c_str());
   }
+  // With the lock of the registry held.
+  void Discard() noexcept { ::unlink(temporary_.c_str()); }
   void Write(std::span<const std::byte> bytes) override {
     ProfileScope io(ProfileScope::Current(), names_.profile, ProfilePhase::Write);
     Open();
@@ -230,6 +285,8 @@ class LocalWriteFile final : public WriteFile {
     if (::close(fd)) FileFailed(path_);
     CheckCancelled();
     if (direct_) return;
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) Discarded();
     if (overwrite_) {
       if (::rename(temporary_.c_str(), path_.c_str())) FileFailed(path_);
     } else if (::link(temporary_.c_str(), path_.c_str()) == 0) {
@@ -243,6 +300,7 @@ class LocalWriteFile final : public WriteFile {
                         "this file system cannot name a file without the risk of replacing another one; only a write with overwrite=True works here", path_);
       }
     }
+    ForgetLocked();
     temporary_.clear();
   }
   void RequestCancel() noexcept override { cancelled_ = true; }
@@ -250,6 +308,28 @@ class LocalWriteFile final : public WriteFile {
   void CheckCancelled() {
     if (cancelled_ || (cancel_check_ && cancel_check_()))
       throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled");
+  }
+  [[noreturn]] void Discarded() const {
+    throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled: the program ends");
+  }
+  // Once the temporary file is ours. After a discard it is removed at once.
+  void Track() {
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) {
+      Discard();
+      Discarded();
+    }
+    Registry().files.push_back(this);
+    tracked_ = true;
+  }
+  void Forget() noexcept {
+    std::lock_guard lock(Registry().mutex);
+    ForgetLocked();
+  }
+  void ForgetLocked() noexcept {
+    if (!std::exchange(tracked_, false)) return;
+    auto& files = Registry().files;
+    files.erase(std::find(files.begin(), files.end(), this));
   }
   void Open() {
     CheckCancelled();
@@ -280,6 +360,7 @@ class LocalWriteFile final : public WriteFile {
       if (fd_ >= 0) temporary_ = std::move(name);
     } while (fd_ < 0 && error == EEXIST);
     if (fd_ < 0) FileFailed(path_, error);
+    Track();
     if (replaces) KeepPermissions(old);
   }
   // A device or a FIFO is written as it is: it cannot be renamed, and nothing replaces it. So is a descriptor of the
@@ -323,7 +404,7 @@ class LocalWriteFile final : public WriteFile {
     if ((now.st_mode & 0777) != mode && Retry([&] { return ::fchmod(fd_, mode); })) FileFailed(path_);
   }
   std::string path_, temporary_;
-  bool overwrite_, finished_ = false, direct_ = false;
+  bool overwrite_, finished_ = false, direct_ = false, tracked_ = false;
   int fd_ = -1;
   std::atomic<bool> cancelled_{false};
   std::function<bool()> cancel_check_;
@@ -337,5 +418,10 @@ void WriteFile::WriteMany(std::span<const std::span<const std::byte>> parts) {
 std::shared_ptr<WriteFile> OpenWriteFile(const std::string& path, bool overwrite, std::function<bool()> cancelled,
                                          WriteFileNames names) {
   return std::make_shared<LocalWriteFile>(path, overwrite, std::move(cancelled), names);
+}
+void DiscardUnpublishedFiles() noexcept {
+  std::lock_guard lock(Registry().mutex);
+  Registry().discarded = true;
+  for (auto* file : Registry().files) file->Discard();
 }
 }  // namespace quixote::detail

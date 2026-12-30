@@ -120,6 +120,30 @@ void ParquetReplacesAFifo(const std::filesystem::path& dir) {
   CHECK(::lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && Contents(path) == "PAR1");
   std::filesystem::remove(path);
 }
+
+// A program that ends without running destructors, as the quixote program does after Ctrl-C, removes the temporary files
+// of the outputs it has not published, and publishes none after that. A file that is published stays.
+void UnpublishedFilesAreDiscarded(const std::filesystem::path& dir) {
+  const auto before = Entries(dir);
+  const auto published = dir / "published.csv";
+  auto done = OpenWriteFile(published.string(), false, {}, kCsvFile);
+  done->Write(Bytes("a\n"));
+  done->Finish();
+  const auto pending = dir / "pending.csv";
+  auto open = OpenWriteFile(pending.string(), false, {}, kCsvFile);
+  open->Write(Bytes("b\n"));
+  CHECK(Entries(dir) == before + 2);
+  DiscardUnpublishedFiles();
+  CHECK(Entries(dir) == before + 1 && Contents(published) == "a\n");
+  const auto cancelled = [](auto&& call) {
+    try { call(); }
+    catch (const EngineError& error) { return error.code() == ErrorCode::Cancelled; }
+    return false;
+  };
+  CHECK(cancelled([&] { open->Finish(); }) && !std::filesystem::exists(pending));
+  auto later = OpenWriteFile((dir / "later.csv").string(), false, {}, kCsvFile);
+  CHECK(cancelled([&] { later->Write(Bytes("c\n")); }) && Entries(dir) == before + 1);
+}
 #endif
 }  // namespace
 
@@ -134,6 +158,7 @@ int main() {
   ADescriptor(dir);
   StandardOutput(dir);
   ParquetReplacesAFifo(dir);
+  UnpublishedFilesAreDiscarded(dir);  // the last: no file is published after it
 #endif
   return 0;
 }

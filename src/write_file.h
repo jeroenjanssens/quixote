@@ -32,4 +32,8 @@ inline constexpr WriteFileNames kParquetFile{"Parquet", "ParquetWrite.IO"}, kCsv
 // in order instead: they can be neither renamed nor read back, and the bytes are for whoever reads them.
 std::shared_ptr<WriteFile> OpenWriteFile(const std::string& path, bool overwrite, std::function<bool()> cancelled = {},
                                          WriteFileNames names = kParquetFile);
+// For a program that is about to end without running destructors, as the quixote program does a second after Ctrl-C:
+// removes the temporary files of the outputs that are not published, and lets no output be published after it. A file
+// that is published stays.
+void DiscardUnpublishedFiles() noexcept;
 }  // namespace quixote::detail

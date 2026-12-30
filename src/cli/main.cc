@@ -12,6 +12,7 @@
 #include "quixote/sql.h"
 #include "runtime.h"
 #include "sql/ast.h"
+#include "write_file.h"
 #ifdef QUIXOTE_CLI_PARQUET
 #include "quixote/parquet.h"
 #endif
@@ -252,8 +253,10 @@ std::filesystem::path own_spill;
 
 // Ends the program: removes its own spill directory and exits, without tearing down the runtime, whose threads would
 // only be joined. Spill files are removed as they are made, so the directory is empty. On POSIX only a directory of this
-// user is removed: one of the same name that another user made stays.
+// user is removed: one of the same name that another user made stays. A COPY that is not published, which only an
+// interrupt leaves, has its temporary file removed, since its destructor does not run.
 [[noreturn]] void End(int code) {
+  detail::DiscardUnpublishedFiles();
   std::filesystem::path spill;
   {
     std::lock_guard lock(running_mutex);
