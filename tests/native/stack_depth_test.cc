@@ -288,15 +288,18 @@ void RunFailing(const char* api, const std::function<std::string(const std::stri
 // Runs every form at every size through `run`, which returns the error or an empty string.
 void RunForms(const char* api, const std::vector<Form>& forms, const std::function<std::string(const std::string&)>& run) {
   for (const auto& form : forms) {
-    std::fprintf(stderr, "%s, %s\n", api, form.name);
+    std::fprintf(stderr, "%s, %s:", api, form.name);
     for (size_t size : kSizes) {
       if (size > form.most) break;
+      std::fprintf(stderr, " %zu", size);  // A crash says no more than what stands here.
+      std::fflush(stderr);
       const auto error = run(form.sql(size));
       if (!error.empty() && !IsDepthError(error)) {
-        std::fprintf(stderr, "%s, %s, size %zu: %s\n", api, form.name, size, error.c_str());
+        std::fprintf(stderr, "\n%s, %s, size %zu: %s\n", api, form.name, size, error.c_str());
         CHECK(false);
       }
     }
+    std::fputc('\n', stderr);
     if (kLargeFrames) continue;  // How deep a statement can go depends on the size of the frames.
     if (const auto error = run(form.sql(form.works)); !error.empty()) {
       std::fprintf(stderr, "%s, %s must run at size %zu: %s\n", api, form.name, form.works, error.c_str());

@@ -22,7 +22,7 @@ constexpr size_t kSmallStack = quixote::detail::kFrameScale * 512 * 1024;
 // Runs `body` on a thread with a stack of this size.
 inline void OnSmallStack(std::function<void()> body, size_t size = kSmallStack) {
 #ifdef _WIN32
-  const auto run = [](void* f) -> unsigned { (*static_cast<std::function<void()>*>(f))(); return 0; };
+  const auto run = [](void* f) -> unsigned { ReportUncaught(); (*static_cast<std::function<void()>*>(f))(); return 0; };
   const auto thread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, static_cast<unsigned>(size),
       static_cast<unsigned(__stdcall*)(void*)>(run), &body, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
   CHECK(thread);
