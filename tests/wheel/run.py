@@ -9,6 +9,8 @@ import runpy
 import shutil
 import subprocess
 import sys
+import sysconfig
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,6 +50,15 @@ def main():
         assert all(util.find_spec(name) is None for name in ["pyarrow", "polars"])
         python = ["uv", "run", "--no-project", "--python", sys.executable, "python", "-I"]
         run(*python, ROOT / "tests/python/standalone_parquet.py", ROOT / "tests/consumer/numeric.parquet")
+        # The quixote program that pip puts on PATH starts without Python and reads CSV and Parquet.
+        program = Path(sysconfig.get_path("scripts")) / ("quixote.exe" if sys.platform == "win32" else "quixote")
+        table = Path(tempfile.mkdtemp(prefix="quixote-cli-")) / "cli.csv"
+        table.write_bytes(b"k,v\n1,a\n2,b\n")
+        sql = f"SELECT sum(k) AS s FROM '{table.as_posix()}'; SELECT count(*) AS n FROM '{(ROOT / 'tests/consumer/numeric.parquet').as_posix()}'"
+        print(json.dumps([str(program), "-c", sql]), flush=True)
+        out = subprocess.run([str(program), "-c", sql], capture_output=True, check=True).stdout
+        assert out.startswith(b"s\n3\nn\n"), out
+        shutil.rmtree(table.parent)
         dependencies = set(loaded()) - baseline_libraries
         if sys.platform == "win32":
             forbidden = ("arrow", "parquet", "thrift", "zstd", "brotli", "snappy", "lz4", "tbb", "boost",

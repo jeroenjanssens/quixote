@@ -723,8 +723,10 @@ if(QUIXOTE_BUILD_CLI)
     target_compile_definitions(quixote_cli PRIVATE QUIXOTE_CLI_PARQUET=1)
   endif()
   target_compile_definitions(quixote_cli PRIVATE QUIXOTE_VERSION="${quixote_python_version}")
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # It runs where the wheels run: the C++ runtime is linked in, glibc is not.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+     AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+    # It runs where the wheels run: the C++ runtime is linked in, glibc is not. Not with sanitizers: GCC's ASan finds
+    # the __cxa_throw it intercepts in a shared libstdc++.
     target_link_options(quixote_cli PRIVATE -static-libstdc++ -static-libgcc)
   endif()
   install(TARGETS quixote_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Development)
