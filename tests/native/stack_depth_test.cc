@@ -299,8 +299,12 @@ void RunForms(const char* api, const std::vector<Form>& forms, const std::functi
         CHECK(false);
       }
     }
-    std::fputc('\n', stderr);
-    if (kLargeFrames) continue;  // How deep a statement can go depends on the size of the frames.
+    if (kLargeFrames) {  // How deep a statement can go depends on the size of the frames.
+      std::fputc('\n', stderr);
+      continue;
+    }
+    std::fprintf(stderr, ", has to run %zu\n", form.works);
+    std::fflush(stderr);
     if (const auto error = run(form.sql(form.works)); !error.empty()) {
       std::fprintf(stderr, "%s, %s must run at size %zu: %s\n", api, form.name, form.works, error.c_str());
       CHECK(false);

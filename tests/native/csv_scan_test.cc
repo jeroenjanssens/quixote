@@ -183,9 +183,12 @@ void Same(const Answer& got, const Answer& want, const std::string& what) {
   CHECK(got.error == want.error);
 }
 
+// Names what runs next. CTest shows it for a test that fails or runs out of time.
+void Running(const std::string& what) { std::cerr << what << std::endl; }
+
 // Every chunk size from 1 byte up, with one and with four threads, gives the answer of one chunk.
 void EverywhereSame(const std::string& text, const CsvOptions& options, const std::string& what) {
-  std::cerr << what << std::endl;  // CTest shows it for a test that fails or runs out of time.
+  Running(what);
   const auto want = Read(text, options, uint64_t{1} << 40, 1);
   const auto want_count = Read(text, options, uint64_t{1} << 40, 1, {}, true);
   if (want.error.empty()) CHECK(want_count.rows == std::vector<std::string>{std::to_string(want.rows.size())});
@@ -254,6 +257,7 @@ void NamedCases() {
   // A stream of a constant converts no column: it counts rows. A row that goes on through later chunks still arrives,
   // also for a caller who may stop early, which a scan serves a little at a time.
   {
+    Running("stream of a constant");
     std::string text = "a,b\n1,x\n2,\"";
     for (int i = 0; i < 40; ++i) text += "line " + std::to_string(i) + "\n";
     text += "\"\n3,y\n4,\"" + std::string(300, 'z') + "\n\"\n5,w\n";
@@ -272,6 +276,7 @@ void NamedCases() {
   // A row far longer than a chunk and than the first step of reading it again, from input read at any offset and in
   // order: each gathers it whole.
   {
+    Running("long row");
     std::string text = "a,b\n1,x\n2,\"";
     for (int i = 0; i < 30000; ++i) text += "line " + std::to_string(i) + "\n";
     text += "\"\n3,y\n";
@@ -289,6 +294,7 @@ void NamedCases() {
 
   // Errors name the line, in file order, for every chunk size.
   {
+    Running("errors with their lines");
     const auto unterminated = Read(Bytes("unterminated.csv"), {}, 3, 4);
     CHECK(unterminated.error.find("the quote that opens on line 3 is never closed") != std::string::npos);
     const auto utf8 = Read(Bytes("invalid_utf8.csv"), {}, 3, 4);
@@ -313,6 +319,7 @@ void NamedCases() {
   CHECK(Contains(Read("a,b,c\n1,\"x\ny\nz\",\"p\nq\nr\n", {}, 2, 4).error, "the quote that opens on line 4"));
   // A value that does not fit comes before a row with too many fields, in one chunk and in many.
   {
+    Running("misfit");
     CsvOptions bigint;
     bigint.types = {{"a", CsvType::kBigint}};
     const std::string csv = "a,b\n1,x\nzz,y\n3,z\n4,w,extra\n";
@@ -323,6 +330,7 @@ void NamedCases() {
 
   // A filter skips a value that does not fit in a column it does not need.
   {
+    Running("filter over a misfit");
     CsvOptions bigint;
     bigint.types = {{"b", CsvType::kBigint}};
     const std::string csv = "a,b\n1,oops\n7,70\n9,90\n";
@@ -347,6 +355,7 @@ void NamedCases() {
 
   // LIMIT 1 over many chunks reads about one chunk, however many contexts start at once.
   {
+    Running("LIMIT 1");
     std::string csv = "a,b\n";
     for (int i = 0; i < 20000; ++i) csv += std::to_string(i) + ",x\n";
     for (int round = 0; round < 20; ++round) {
@@ -360,6 +369,7 @@ void NamedCases() {
 
   // A line without an end is read only as far as max_line_size needs, by every context.
   {
+    Running("line without an end");
     CsvOptions narrow;
     narrow.max_line_size = 1000;
     const std::string csv = "a,b\n1,2\n" + std::string(4 << 20, 'x');
@@ -372,6 +382,7 @@ void NamedCases() {
 
   // A file that changes while the query runs fails it.
   {
+    Running("changed file");
     std::string csv = "a,b\n";
     for (int i = 0; i < 5000; ++i) csv += std::to_string(i) + ",x\n";
     auto input = std::make_shared<CountingInput>(csv, 3);
@@ -403,6 +414,7 @@ int main(int argc, char** argv) {
 
   // The rows of plain.csv, as their text.
   if (mine(0)) {
+    Running("rows of plain.csv");
     const auto answer = Read(Bytes("plain.csv"), {}, 7, 4);
     CHECK(answer.error.empty());
     CHECK(answer.schema.fields.size() == 5);
