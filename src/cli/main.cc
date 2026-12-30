@@ -259,7 +259,8 @@ std::filesystem::path own_spill;
 // the file is removed here. That can wait for a write that is stalled on a slow disk, so it runs on a thread of its own,
 // for at most 200 ms. A run that was not interrupted has published or removed every output.
 [[noreturn]] void End(int code) {
-  if (interrupted.load()) {
+  // If no thread can be started, the files stay: removing them here could wait without end.
+  if (interrupted.load()) try {
     const auto done = std::make_shared<std::atomic<bool>>(false);
     std::thread([done] {
       detail::DiscardUnpublishedFiles();
@@ -268,6 +269,7 @@ std::filesystem::path own_spill;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
     while (!done->load() && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  } catch (...) {
   }
   std::filesystem::path spill;
   {
