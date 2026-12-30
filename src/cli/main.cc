@@ -318,6 +318,10 @@ class Stdout final : public OutputFile {
       if (n < 0) {
         if (errno == EINTR) continue;
         if (errno == EPIPE) throw ClosedPipe();
+#ifdef _WIN32
+        // Windows says a pipe whose reader has gone is out of data; its C library calls that EINVAL.
+        if (_doserrno == ERROR_NO_DATA || _doserrno == ERROR_BROKEN_PIPE) throw ClosedPipe();
+#endif
         throw EngineError(ErrorCode::IO, std::string("cannot write to stdout: ") + std::strerror(errno));
       }
       data += n;
