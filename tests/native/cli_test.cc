@@ -39,6 +39,8 @@ struct Spawn {
   std::vector<std::string> env;  // added to the environment
   // Close stdout after this many bytes, as `| head -c` does.
   std::size_t read_at_most = std::string::npos;
+  // Keep stdout open without reading it, as a pager does that waits for a key.
+  bool hold_stdout = false;
   // Send SIGINT after this long, as Ctrl-C does.
   std::optional<std::chrono::milliseconds> interrupt_after;
 };
@@ -95,7 +97,12 @@ Run Start(const Spawn& spawn) {
       interrupted = true;
     }
     std::vector<pollfd> fds;
-    if (out_fd >= 0) fds.push_back({out_fd, POLLIN, 0});
+    if (out_fd >= 0 && !spawn.hold_stdout) fds.push_back({out_fd, POLLIN, 0});
+    if (spawn.hold_stdout && err_fd < 0 && out_fd >= 0) {
+      close(out_fd);
+      out_fd = -1;
+      break;
+    }
     if (err_fd >= 0) fds.push_back({err_fd, POLLIN, 0});
     if (in_fd >= 0) fds.push_back({in_fd, POLLOUT, 0});
     CHECK(poll(fds.data(), fds.size(), 50) >= 0);
@@ -214,6 +221,9 @@ int main(int argc, char** argv) {
   {
     const auto run = Start({.args = {(folder / "missing.sql").string()}});
     CHECK(run.status == 1 && Contains(run.err, "missing.sql"));
+    // A script that cannot be read is no empty script.
+    const auto directory = Start({.args = {folder.string()}});
+    CHECK(directory.status == 1 && Contains(directory.err, folder.string()));
   }
 
   // A wrong argument exits with 2.
@@ -229,6 +239,15 @@ int main(int argc, char** argv) {
   {
     const auto run = Sql("SELECT 1", {"QUIXOTE_THREADS=many"});
     CHECK(run.status == 2 && Contains(run.err, "QUIXOTE_THREADS"));
+  }
+
+  // Without a temporary directory to write to, a query that does not spill still runs.
+  {
+    const auto locked = folder / "locked";
+    std::filesystem::create_directories(locked);
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    Expect(Sql("SELECT 1 AS a", {"TMPDIR=" + locked.string()}), 0, "a\n1\n", "an unwritable TMPDIR");
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
   }
 
   // --version and --help.
@@ -254,6 +273,19 @@ int main(int argc, char** argv) {
     if (!run.err.empty()) std::fprintf(stderr, "stderr after a closed pipe: %s\n", run.err.c_str());
     CHECK(run.err.empty());
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(20));
+    // The same through COPY to /dev/stdout, which writes to the descriptor itself.
+    const auto copy = Start({.args = {"-c", "COPY (SELECT range AS i FROM range(1000000000)) TO '/dev/stdout' (FORMAT CSV, DELIMITER ';')"},
+                             .read_at_most = 100});
+    CHECK(copy.status == 0 && copy.err.empty());
+  }
+
+  // Also when stdout is full and its reader does not read: the write that waits is woken.
+  {
+    const auto started = std::chrono::steady_clock::now();
+    const auto run = Start({.args = {"-c", "SELECT range AS i FROM range(1000000000)"}, .hold_stdout = true,
+                            .interrupt_after = std::chrono::milliseconds(500)});
+    CHECK(run.status == 130 && run.err.empty());
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
   }
 
   // Ctrl-C cancels the query and exits with 130, without a message. The later statements do not run.

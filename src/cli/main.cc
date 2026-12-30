@@ -2,6 +2,8 @@
 // The quixote program: it runs SQL from -c, a file or stdin, and writes the rows of each statement that returns them
 // to stdout as CSV. See docs/design/csv.md, "The command-line program".
 
+#include "file_error.h"
+#include "path_text.h"
 #include "quixote/csv.h"
 #include "quixote/error.h"
 #include "quixote/file.h"
@@ -16,12 +18,15 @@
 #include <atomic>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -67,6 +72,27 @@ constexpr const char* kHelp =
     "\n"
     "Exit status: 0 on success, also when the reader of stdout stops early; 1 when a statement\n"
     "fails; 2 for a wrong argument; 130 when interrupted.\n";
+
+#ifdef _WIN32
+std::string Utf8(const wchar_t* text) {
+  const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+  std::string out(size > 0 ? size - 1 : 0, '\0');
+  if (size > 1) WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
+  return out;
+}
+
+std::wstring Wide(const std::string& text) {
+  const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+  std::wstring out(size > 0 ? size - 1 : 0, L'\0');
+  if (size > 1) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, out.data(), size);
+  return out;
+}
+#endif
+
+// A path from UTF-8 text, which on Windows is not the narrow code page.
+std::filesystem::path PathOf(const std::string& text) {
+  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
 
 void Print(std::FILE* file, std::string_view text) { std::fwrite(text.data(), 1, text.size(), file); }
 
@@ -162,10 +188,16 @@ Arguments Parse(int argc, char** argv) {
     }
   }
   // The variables, where no option is given.
-  const auto variable = [](const char* name) -> std::optional<std::string_view> {
+  const auto variable = [](const char* name) -> std::optional<std::string> {
+#ifdef _WIN32
+    const wchar_t* value = _wgetenv(Wide(name).c_str());
+    if (!value || !*value) return std::nullopt;
+    return Utf8(value);
+#else
     const char* value = std::getenv(name);
     if (!value || !*value) return std::nullopt;
-    return std::string_view(value);
+    return std::string(value);
+#endif
   };
   if (!args.threads)
     if (const auto text = variable("QUIXOTE_THREADS")) {
@@ -183,15 +215,15 @@ Arguments Parse(int argc, char** argv) {
   return args;
 }
 
-std::string ReadAll(std::FILE* file) {
-  std::string text;
+// Reads all of a script. False, with errno, if a read fails: a directory, say, or a file system that fails midway.
+bool ReadAll(std::FILE* file, std::string& text) {
   char buffer[65536];
   for (;;) {
     const size_t n = std::fread(buffer, 1, sizeof(buffer), file);
     text.append(buffer, n);
     if (n < sizeof(buffer)) break;
   }
-  return text;
+  return !std::ferror(file);
 }
 
 // Whether a script has nothing but spaces, semicolons and comments, which is nothing to run.
@@ -220,13 +252,31 @@ struct ClosedPipe : std::exception {
   const char* what() const noexcept override { return "stdout was closed"; }
 };
 
+std::atomic<bool> interrupted{false}, finished{false};
+// The session that runs statements, which the interrupt watcher cancels while it holds the lock, so that it stays alive.
+std::mutex running_mutex;
+Session* running = nullptr;
+#ifndef _WIN32
+// The thread that is in a write to stdout, which may wait for a reader that does not read: the watcher interrupts it.
+std::atomic<bool> writing{false};
+pthread_t writer{};
+#endif
+
 // Standard output, written as the rows come, with no buffer of its own: each write is a slice of the CSV writer.
 class Stdout final : public OutputFile {
  public:
   void Write(std::span<const std::byte> bytes, const CancelToken&) override {
     const auto* data = reinterpret_cast<const char*>(bytes.data());
     size_t left = bytes.size();
+#ifndef _WIN32
+    writer = pthread_self();
+    writing.store(true, std::memory_order_release);
+    struct Done {
+      ~Done() { writing.store(false, std::memory_order_release); }
+    } done;
+#endif
     while (left) {
+      if (interrupted.load()) throw EngineError(ErrorCode::Cancelled, "interrupted");
 #ifdef _WIN32
       const int n = _write(1, data, static_cast<unsigned>(std::min<size_t>(left, 1 << 30)));
 #else
@@ -245,32 +295,51 @@ class Stdout final : public OutputFile {
   void Abandon() noexcept override {}
 };
 
-std::atomic<bool> interrupted{false};
-std::atomic<Session*> running{nullptr};
+// After an interrupt: cancel what runs, again and again, since a statement may start just after a cancel, and wake a
+// write to stdout that waits, until the program has finished its statements.
+void CancelUntilFinished() {
+  while (!finished.load()) {
+    {
+      std::lock_guard lock(running_mutex);
+      if (running) running->Cancel();
+#ifndef _WIN32
+      if (writing.load(std::memory_order_acquire)) pthread_kill(writer, SIGUSR1);
+#endif
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
 
 #ifndef _WIN32
+void Wake(int) {}
+
 // SIGINT is blocked in every thread, and this one waits for it: it cancels the session, which a signal handler cannot.
-// A second SIGINT ends the program at once.
+// Then it lets the next SIGINT through, which ends the program at once.
 void WatchInterrupts(sigset_t set) {
-  for (;;) {
-    int signal = 0;
-    if (sigwait(&set, &signal) != 0) continue;
-    if (interrupted.exchange(true)) _exit(kInterrupted);
-    if (auto* session = running.load()) session->Cancel();
+  int signal = 0;
+  while (sigwait(&set, &signal) != 0) {
   }
+  interrupted.store(true);
+  pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
+  CancelUntilFinished();
 }
 #else
 BOOL WINAPI OnControl(DWORD kind) {
   if (kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT) return FALSE;
   if (interrupted.exchange(true)) _exit(kInterrupted);
-  if (auto* session = running.load()) session->Cancel();
+  // A write to stdout that waits is not woken here; a second Ctrl-C ends the program.
+  CancelUntilFinished();
   return TRUE;
 }
 #endif
 
-}  // namespace
+// Whether an error is a closed pipe on stdout, which COPY ... TO '/dev/stdout' writes to by its own descriptor.
+bool ClosedStdout(const std::exception& error) {
+  const auto* file = dynamic_cast<const detail::FileError*>(&error);
+  return file && file->error() == std::errc::broken_pipe && detail::DescriptorOf(file->path()) == 1;
+}
 
-int main(int argc, char** argv) {
+int Run(int argc, char** argv) {
 #ifdef _WIN32
   _setmode(1, _O_BINARY);
   SetConsoleOutputCP(CP_UTF8);
@@ -284,23 +353,37 @@ int main(int argc, char** argv) {
   std::string text;
   if (args.sql) {
     text = *args.sql;
-  } else if (args.script && *args.script != "-") {
-    std::FILE* file = std::fopen(args.script->c_str(), "rb");
+  } else {
+    const bool from_stdin = !args.script || *args.script == "-";
+    const std::string name = from_stdin ? "stdin" : "'" + *args.script + "'";
+#ifdef _WIN32
+    std::FILE* file = from_stdin ? stdin : _wfopen(Wide(*args.script).c_str(), L"rb");
+#else
+    std::FILE* file = from_stdin ? stdin : std::fopen(args.script->c_str(), "rb");
+#endif
     if (!file) {
-      Print(stderr, "quixote: cannot open '" + *args.script + "': " + std::strerror(errno) + "\n");
+      Print(stderr, "quixote: cannot open " + name + ": " + std::strerror(errno) + "\n");
       return kFailed;
     }
-    text = ReadAll(file);
-    std::fclose(file);
-  } else {
-    text = ReadAll(stdin);
+    errno = 0;
+    const bool read = ReadAll(file, text);
+    const int error = errno;
+    if (!from_stdin) std::fclose(file);
+    if (!read) {
+      Print(stderr, "quixote: cannot read " + name + ": " + std::strerror(error ? error : EIO) + "\n");
+      return kFailed;
+    }
   }
 
 #ifndef _WIN32
   // Before any other thread starts, so that all of them leave SIGINT to the watcher. A SIGINT that the parent ignores, as
-  // a shell does for a job in the background, stays ignored.
+  // a shell does for a job in the background, stays ignored. SIGUSR1 wakes a write that waits, without SA_RESTART.
   struct sigaction current {};
   if (sigaction(SIGINT, nullptr, &current) == 0 && current.sa_handler != SIG_IGN) {
+    struct sigaction wake {};
+    wake.sa_handler = Wake;
+    sigemptyset(&wake.sa_mask);
+    sigaction(SIGUSR1, &wake, nullptr);
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
@@ -322,10 +405,11 @@ int main(int argc, char** argv) {
       options.kept_memory_limit = RuntimeOptions::DefaultKeptMemoryLimit(*args.memory_limit);
     }
     if (args.spill_dir) {
-      options.spill_directory = *args.spill_dir;
+      options.spill_directory = PathOf(*args.spill_dir);
     } else {
-      // A directory of this process alone, removed at exit. Spill files are removed as they are made.
-      // Resolved, because the runtime refuses a path through a link, such as /var on macOS.
+      // A directory of this process alone, removed at exit; spill files are removed as they are made. Resolved, because
+      // the runtime refuses a path through a link, such as /var on macOS. If it cannot be made, as on a read-only file
+      // system, the program goes on without one: only a query that spills needs it.
       std::error_code error;
       auto base = std::filesystem::temp_directory_path(error);
       if (!error) base = std::filesystem::canonical(base, error);
@@ -335,7 +419,9 @@ int main(int argc, char** argv) {
 #else
         own_spill = base / ("quixote-" + std::to_string(getpid()));
 #endif
-        options.spill_directory = own_spill;
+        std::filesystem::create_directory(own_spill, error);
+        if (error) own_spill.clear();
+        else options.spill_directory = own_spill;
       }
     }
     auto runtime = Runtime::Make(options);
@@ -344,31 +430,39 @@ int main(int argc, char** argv) {
 #ifdef QUIXOTE_CLI_PARQUET
     EnableParquetSql(session);
 #endif
-    running.store(&session);
+    {
+      std::lock_guard lock(running_mutex);
+      running = &session;
+    }
     struct Clear {
-      ~Clear() { running.store(nullptr); }
+      ~Clear() {
+        std::lock_guard lock(running_mutex);
+        running = nullptr;
+      }
     } clear;
 
     const auto statements = Blank(text) ? std::vector<sql::StatementAst>{} : sql::ParseScript(text);
     const auto out = std::make_shared<Stdout>();
     const CsvWriteOptions csv;
+    const std::function<bool()> cancelled = [] { return interrupted.load(); };
     for (const auto& statement : statements) {
       if (interrupted.load()) break;
       if (sql::ProducesRows(statement)) {
         WriteCsv(sql::PlanStatement(session, statement, {}), out, csv);
         continue;
       }
-      const auto result = sql::ExecuteStatement(session, statement, {}, {});
+      const auto result = sql::ExecuteStatement(session, statement, {}, {}, {}, cancelled);
       if (result.table) WriteCsv(session.FromTable(*result.table), out, csv);
     }
   } catch (const ClosedPipe&) {
     status = 0;
   } catch (const std::exception& error) {
-    if (!interrupted.load()) {
+    if (!interrupted.load() && !ClosedStdout(error)) {
       Print(stderr, std::string("quixote: ") + error.what() + "\n");
       status = kFailed;
     }
   }
+  finished.store(true);
   if (!own_spill.empty()) {
     std::error_code ignored;
     std::filesystem::remove(own_spill, ignored);
@@ -376,3 +470,19 @@ int main(int argc, char** argv) {
   if (interrupted.load()) return kInterrupted;
   return status;
 }
+
+}  // namespace
+
+#ifdef _WIN32
+// The arguments as UTF-16, converted to UTF-8, which is what SQL and paths are within the program.
+int wmain(int argc, wchar_t** wargv) {
+  std::vector<std::string> args;
+  for (int i = 0; i < argc; ++i) args.push_back(Utf8(wargv[i]));
+  std::vector<char*> argv;
+  for (auto& arg : args) argv.push_back(arg.data());
+  argv.push_back(nullptr);
+  return Run(argc, argv.data());
+}
+#else
+int main(int argc, char** argv) { return Run(argc, argv); }
+#endif
