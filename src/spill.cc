@@ -77,12 +77,18 @@ struct FrameHash {
 // volumes without POSIX-style deletion remove it when the handle closes instead.
 // As with O_NOFOLLOW elsewhere, no component of the directory may be a link
 // (a reparse point); this check is by name rather than through open handles.
-SpillDirectory::SpillDirectory(const std::filesystem::path& path) {
+SpillDirectory::SpillDirectory(const std::filesystem::path& path, Later) {
   if (path.native().find(wchar_t(0)) != std::wstring::npos)
     throw EngineError(ErrorCode::Invalid, "spill directory contains a null character");
   std::error_code error;
   path_ = std::filesystem::absolute(path, error);
   if (error) DirectoryError("create directory", path, error.value());
+}
+SpillDirectory::SpillDirectory(const std::filesystem::path& path) : SpillDirectory(path, Later{}) {
+  std::call_once(opened_, [this] { Open(); });
+}
+void SpillDirectory::Open() const {
+  std::error_code error;
   std::filesystem::path prefix = path_.root_path();
   for (const auto& part : path_.relative_path()) {
     prefix /= part;
@@ -92,11 +98,16 @@ SpillDirectory::SpillDirectory(const std::filesystem::path& path) {
   }
   std::filesystem::create_directories(path_, error);
   if (error) DirectoryError("create directory", path_, error.value());
-  CloseHandle(Native(Create()));  // Check the same create operation used by queries.
+  CloseHandle(Native(CreateOpen(nullptr)));  // Check the same create operation used by queries.
 }
 SpillDirectory::~SpillDirectory() = default;
 
 SpillHandle SpillDirectory::Create(bool* full) const {
+  std::call_once(opened_, [this] { Open(); });
+  return CreateOpen(full);
+}
+
+SpillHandle SpillDirectory::CreateOpen(bool* full) const {
   static std::atomic<uint64_t> counter{};
   for (;;) {
     const auto name = path_ / (L"quixote-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
@@ -124,9 +135,15 @@ SpillHandle SpillDirectory::Create(bool* full) const {
   }
 }
 #else
-SpillDirectory::SpillDirectory(const std::filesystem::path& path) : path_(path) {
+SpillDirectory::SpillDirectory(const std::filesystem::path& path, Later) : path_(path) {
   if (path.native().find(char(0)) != std::string::npos)
     throw EngineError(ErrorCode::Invalid, "spill directory contains a null character");
+}
+SpillDirectory::SpillDirectory(const std::filesystem::path& path) : SpillDirectory(path, Later{}) {
+  std::call_once(opened_, [this] { Open(); });
+}
+void SpillDirectory::Open() const {
+  const auto& path = path_;
   constexpr int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY;
   fd_ = open(path.is_absolute() ? "/" : ".", flags);
   if (fd_ < 0) DirectoryError("open directory", path);
@@ -149,15 +166,23 @@ SpillDirectory::SpillDirectory(const std::filesystem::path& path) : path_(path) 
       close(fd_);
       fd_ = child;
     }
-    close(Create());  // Check the same create/unlink operation used by queries.
+    close(CreateOpen(nullptr));  // Check the same create/unlink operation used by queries.
   } catch (...) {
     close(fd_);
+    fd_ = -1;
     throw;
   }
 }
-SpillDirectory::~SpillDirectory() { close(fd_); }
+SpillDirectory::~SpillDirectory() {
+  if (fd_ >= 0) close(fd_);
+}
 
 int SpillDirectory::Create(bool* full) const {
+  std::call_once(opened_, [this] { Open(); });
+  return CreateOpen(full);
+}
+
+int SpillDirectory::CreateOpen(bool* full) const {
   static std::atomic<uint64_t> counter{};
   for (;;) {
     char name[96];

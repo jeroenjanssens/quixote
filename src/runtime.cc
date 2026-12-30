@@ -1623,14 +1623,16 @@ Runtime::~Runtime() {
 }
 std::shared_ptr<Runtime> detail::RuntimeAccess::Make(RuntimeOptions options,
     std::unique_ptr<Executor> (*make_cpu)(std::size_t), std::unique_ptr<Executor> (*make_waiting)(),
-    std::unique_ptr<Executor> (*make_io)(std::size_t)) {
+    std::unique_ptr<Executor> (*make_io)(std::size_t), bool spill_later) {
   if (options.cpu_threads == 0 || options.io_threads == 0 || options.memory_limit == 0) {
     throw EngineError(ErrorCode::Invalid, "runtime capacities must be positive");
   }
   auto cpu = make_cpu(options.cpu_threads);  // First, because a test can make the other one of it.
   auto state = std::make_shared<RuntimeState>(options, std::move(cpu), make_io(options.io_threads), make_waiting());
   if (!options.spill_directory.empty())
-    state->ledger->spill = std::make_shared<detail::SpillDirectory>(options.spill_directory);
+    state->ledger->spill = spill_later
+        ? std::make_shared<detail::SpillDirectory>(options.spill_directory, detail::SpillDirectory::Later{})
+        : std::make_shared<detail::SpillDirectory>(options.spill_directory);
   state->ledger->max_spill_bytes = options.max_spill_bytes;
   state->ledger->pages = detail::PageHeap::Make({
       .cap = std::min(options.kept_memory_limit.value_or(detail::PageHeap::DefaultCap(options.memory_limit)),

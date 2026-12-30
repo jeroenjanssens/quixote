@@ -59,9 +59,17 @@ Run Start(const Spawn& spawn) {
   std::vector<char*> argv;
   for (auto& arg : args) argv.push_back(arg.data());
   argv.push_back(nullptr);
+  // The environment without QUIXOTE_ variables, and with those of the test in place of any of the same name.
+  const auto set_here = [&](const char* entry) {
+    for (const auto& own : spawn.env) {
+      const auto name = own.substr(0, own.find('=') + 1);
+      if (std::strncmp(entry, name.c_str(), name.size()) == 0) return true;
+    }
+    return false;
+  };
   std::vector<std::string> env;
   for (char** e = environ; *e; ++e)
-    if (std::strncmp(*e, "QUIXOTE_", 8) != 0) env.emplace_back(*e);
+    if (std::strncmp(*e, "QUIXOTE_", 8) != 0 && !set_here(*e)) env.emplace_back(*e);
   env.insert(env.end(), spawn.env.begin(), spawn.env.end());
   std::vector<char*> envp;
   for (auto& e : env) envp.push_back(e.data());
@@ -247,6 +255,11 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(locked);
     std::filesystem::permissions(locked, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
     Expect(Sql("SELECT 1 AS a", {"TMPDIR=" + locked.string()}), 0, "a\n1\n", "an unwritable TMPDIR");
+    // The directory is made at the first spill, so a query that spills says why it cannot.
+    const auto spill = Start({.args = {"--memory-limit", "64MB", "-c",
+                                       "SELECT count(*) AS n FROM (SELECT md5(range::VARCHAR) AS h FROM range(3000000) ORDER BY h)"},
+                              .env = {"TMPDIR=" + locked.string()}});
+    CHECK(spill.status == 1 && Contains(spill.err, std::filesystem::canonical(locked).string()));
     std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
   }
 

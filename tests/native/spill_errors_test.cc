@@ -27,6 +27,7 @@
 #include "quixote/error.h"
 #include "quixote/sql.h"
 #include "run_test.h"
+#include "runtime.h"
 #include "runtime_factory.h"
 #include "show_row.h"
 #include "test_platform.h"
@@ -225,6 +226,36 @@ void ADirectoryThatCannotBe() {
   catch (const EngineError& error) { CHECK(error.code() == ErrorCode::IO); message = error.what(); }
   CHECK(message.find(Text(ENOTDIR)) != message.npos && message.find("file") != message.npos && message.find("link") == message.npos);
 }
+
+// A runtime that makes its spill directory at the first spill, as the quixote program asks: no directory before, a query
+// that does not spill runs where none can be made, and one that spills fails with the reason.
+void ADirectoryMadeAtTheFirstSpill() {
+  const Directory directory;
+  std::ofstream(directory.path / "file") << "x";
+  const auto spill = [&](const std::filesystem::path& path) {
+    auto runtime = detail::RuntimeAccess::MakeSpillingLater(
+        {.cpu_threads = 2, .io_threads = 1, .memory_limit = 64 << 20, .spill_directory = path});
+    Session session(runtime, 32 << 20);
+    session.Execute(kTable);
+    CHECK(!std::filesystem::exists(path));
+    CHECK(session.Sql("SELECT count(*) AS n FROM t").Collect().num_rows() == 1);
+    CHECK(!std::filesystem::exists(path));
+    std::string message;
+    try {
+      auto stream = session.Sql(kShapes.front().sql).Stream({.memory_limit = kShapes.front().kib << 10});
+      while (stream.Next()) {
+      }
+    } catch (const EngineError& error) {
+      CHECK(error.code() == ErrorCode::IO);
+      message = error.what();
+    }
+    return message;
+  };
+  const auto cannot = directory.path / "file" / "spill";
+  CHECK(spill(cannot).find(Text(ENOTDIR)) != std::string::npos);
+  const auto can = directory.path / "later";
+  CHECK(spill(can).empty() && std::filesystem::is_directory(can) && std::filesystem::is_empty(can));
+}
 }  // namespace
 
 int main() {
@@ -232,4 +263,5 @@ int main() {
   RUN(EachCallThatFails(4));
   RUN(ManyFailuresTakeNoRoom());
   RUN(ADirectoryThatCannotBe());
+  RUN(ADirectoryMadeAtTheFirstSpill());
 }

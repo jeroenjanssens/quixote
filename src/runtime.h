@@ -200,7 +200,11 @@ struct RuntimeAccess {
   static std::shared_ptr<MemoryLedger> Ledger(const SessionBinding&);
   static std::shared_ptr<Runtime> Make(RuntimeOptions options,
       std::unique_ptr<Executor> (*make_cpu)(std::size_t), std::unique_ptr<Executor> (*make_waiting)() = MakeWaitingThreads,
-      std::unique_ptr<Executor> (*make_io)(std::size_t) = MakeThreadPool);
+      std::unique_ptr<Executor> (*make_io)(std::size_t) = MakeThreadPool, bool spill_later = false);
+  // Runtime::Make, but the spill directory is made and checked at the first spill, which reports what fails.
+  static std::shared_ptr<Runtime> MakeSpillingLater(RuntimeOptions options) {
+    return Make(std::move(options), MakeThreadPool, MakeWaitingThreads, MakeThreadPool, true);
+  }
   // Cancels the queries that run now and waits for them, but not longer than `wait`. Returns how many
   // tasks are left, at least one for each query. The runtime stays open.
   static std::size_t CancelQueries(Runtime& runtime, std::chrono::milliseconds wait);

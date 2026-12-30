@@ -591,24 +591,39 @@ executable in its scripts, so it starts without Python.
 
 ### Startup
 
-The budget is 1.0 ms above `/usr/bin/true`. Measured on 2026-12-29 on an
-Apple Silicon Mac, a program linked with the core takes 1.3 ms to load and
-exit, 1.6 ms to answer `SELECT 1` with one worker thread, and 2.1 ms with the
-host's default of 14 threads, against 0.7 ms for `/usr/bin/true`. Linking CSV
-and Parquet adds code and static initializers (`std::locale` in the vendored
-Thrift headers), so the budget is tight. The plan:
+The budget was 1.0 ms above `/usr/bin/true`, and the program misses it. Times
+are medians of 300 runs of `hyperfine -N` on 2026-12-30 on an Apple M4 Pro
+with 14 CPUs, a warm file cache and the wheel's build, with Parquet:
 
-- Measure first: page faults, static initializers, and the time of each step.
-- Do not start worker threads that no query has needed. The pool creates all
-  its workers at the first submitted task instead of in its constructor,
-  keeping the creation error for that task and the way the Linux pool spreads
-  its threads. Running a small query on the calling thread alone would not
-  help, because the constructor starts the threads. It must not depend on the
-  statement being `SELECT 1`. The change to the shared pool is measured on
-  TPC-H and ClickBench before and after.
-- Make the spill directory at the first spill.
-- Remove static initializers and iostreams from the program's path where
-  measurement shows they cost.
+| Command | Before | After |
+|---|---|---|
+| `/usr/bin/true` | 0.68 ms | 0.69 ms |
+| `quixote --version` | 1.69 ms | 1.64 ms |
+| `quixote --threads 1 -c "SELECT 1"` | 2.23 ms | 1.91 ms |
+| `quixote -c "SELECT 1"` | 2.85 ms | 2.40 ms |
+
+Loading is most of it. dyld binds each imported symbol at load, lazy binding
+or not, at about 1.1 µs a symbol: an empty program with the same 313 imports
+from libc++ and libSystem takes 1.33 ms. The size of the executable, its
+rebases, its exports, its debug symbols and the static initializers of Thrift
+and of the Parquet dictionary writer cost nothing measurable. Without Parquet,
+`--version` takes 1.39 ms; why Parquet adds 0.25 ms with only 17 more imports
+is not known.
+
+Two changes took what was measured to cost:
+
+- The spill directory is made and checked at the first spill
+  (`RuntimeAccess::MakeSpillingLater`), not at the start: 0.17 ms. A query that
+  does not spill also runs where it cannot be made; one that spills fails with
+  the reason. A directory given with `--spill-dir` is checked at the start.
+- The program exits with `_exit` once its output is flushed and its spill
+  directory removed, without destroying the runtime, whose threads would only
+  be joined: 0.1 to 0.2 ms.
+
+What is left with 14 threads is the pool: starting its workers takes about
+0.13 ms, and running the first query across them about 0.14 ms more than on
+one. Starting workers at the first task is a change to the shared pool, to be
+measured on TPC-H and ClickBench in its own pull request.
 
 ## What is left out
 

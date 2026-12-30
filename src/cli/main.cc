@@ -10,6 +10,7 @@
 #include "quixote/query.h"
 #include "quixote/runtime.h"
 #include "quixote/sql.h"
+#include "runtime.h"
 #include "sql/ast.h"
 #ifdef QUIXOTE_CLI_PARQUET
 #include "quixote/parquet.h"
@@ -394,6 +395,18 @@ int Run(int argc, char** argv) {
 
   int status = 0;
   std::filesystem::path own_spill;
+  // Ends the program: removes the spill directory of its own and exits. Without tearing down the runtime, whose threads
+  // would only be joined: every statement has ended, its output is written, and spill files are removed as they are made.
+  const auto end = [&](int code) {
+    finished.store(true);
+    if (!own_spill.empty()) {
+      std::error_code ignored;
+      std::filesystem::remove(own_spill, ignored);
+    }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(interrupted.load() ? kInterrupted : code);
+  };
   try {
     auto options = RuntimeOptions::HostDefaults();
     if (args.threads) {
@@ -407,9 +420,10 @@ int Run(int argc, char** argv) {
     if (args.spill_dir) {
       options.spill_directory = PathOf(*args.spill_dir);
     } else {
-      // A directory of this process alone, removed at exit; spill files are removed as they are made. Resolved, because
-      // the runtime refuses a path through a link, such as /var on macOS. If it cannot be made, as on a read-only file
-      // system, the program goes on without one: only a query that spills needs it.
+      // A directory of this process alone, made at the first spill and removed at exit; spill files are removed as they
+      // are made. Most runs never spill, and making and checking it took a quarter of a millisecond. So a query that
+      // does not spill also runs where it cannot be made, as on a read-only file system; one that spills reports why.
+      // Resolved, because the runtime refuses a path through a link, such as /var on macOS.
       std::error_code error;
       auto base = std::filesystem::temp_directory_path(error);
       if (!error) base = std::filesystem::canonical(base, error);
@@ -419,12 +433,11 @@ int Run(int argc, char** argv) {
 #else
         own_spill = base / ("quixote-" + std::to_string(getpid()));
 #endif
-        std::filesystem::create_directory(own_spill, error);
-        if (error) own_spill.clear();
-        else options.spill_directory = own_spill;
+        options.spill_directory = own_spill;
       }
     }
-    auto runtime = Runtime::Make(options);
+    // A directory that is given is checked now, as by any runtime.
+    auto runtime = args.spill_dir ? Runtime::Make(options) : detail::RuntimeAccess::MakeSpillingLater(options);
     Session session(runtime, RuntimeOptions::DefaultQueryMemoryLimit(options.memory_limit));
     EnableCsvSql(session);
 #ifdef QUIXOTE_CLI_PARQUET
@@ -454,6 +467,7 @@ int Run(int argc, char** argv) {
       const auto result = sql::ExecuteStatement(session, statement, {}, {}, {}, cancelled);
       if (result.table) WriteCsv(session.FromTable(*result.table), out, csv);
     }
+    end(0);
   } catch (const ClosedPipe&) {
     status = 0;
   } catch (const std::exception& error) {
@@ -462,13 +476,8 @@ int Run(int argc, char** argv) {
       status = kFailed;
     }
   }
-  finished.store(true);
-  if (!own_spill.empty()) {
-    std::error_code ignored;
-    std::filesystem::remove(own_spill, ignored);
-  }
-  if (interrupted.load()) return kInterrupted;
-  return status;
+  end(status);
+  return status;  // not reached
 }
 
 }  // namespace
