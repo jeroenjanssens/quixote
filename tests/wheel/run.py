@@ -64,12 +64,20 @@ def main():
         out = subprocess.run([str(program), "-c", gzip], stdout=subprocess.PIPE, check=True).stdout
         assert out == b"n\n3\n", out
         # A reader that stops early, as `| head` does, ends the program with 0 and no message, on Windows too.
-        reader = subprocess.Popen([str(program), "-c", "SELECT range AS i FROM range(1000000000)"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        assert reader.stdout.read(16)
-        reader.stdout.close()
-        message = reader.stderr.read()
-        assert reader.wait(timeout=60) == 0 and not message, (reader.returncode, message)
+        with tempfile.TemporaryFile() as errors:
+            reader = subprocess.Popen([str(program), "-c", "SELECT range AS i FROM range(1000000000)"],
+                                      stdout=subprocess.PIPE, stderr=errors)
+            try:
+                assert reader.stdout.read(16)
+                reader.stdout.close()
+                status = reader.wait(timeout=60)
+            finally:
+                if reader.poll() is None:
+                    reader.kill()
+                    reader.wait()
+            errors.seek(0)
+            message = errors.read()
+        assert status == 0 and not message, (status, message)
         dependencies = set(loaded()) - baseline_libraries
         if sys.platform == "win32":
             forbidden = ("arrow", "parquet", "thrift", "zstd", "brotli", "snappy", "lz4", "tbb", "boost",
