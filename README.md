@@ -15,8 +15,8 @@ uv run --no-sync python scripts/publish_benchmarks.py write
 
 ## What is here
 
-**`sets/2026-12/` is what the benchmarks page shows:** three machines, each with a README. `published.toml` names the directories that
-count, and the script refuses the set if a round is missing or a result was changed. Every round in these directories counts, also the ones
+**`sets/2026-12-29/` has Quixote 0.7.0 and `sets/2026-12/` has 0.6.0,** both beside the other engines. The benchmarks page shows the newer set,
+and the older one where the newer has no results yet. Each has a README. `published.toml` names the directories that count, and the script refuses the set if a round is missing or a result was changed. Every round in these directories counts, also the ones
 that we do not like. `older-results.json` lists the results beside them that do not count, such as those of an older version of an
 engine, with the reason for each. `reviews/` has the review of the settings.
 

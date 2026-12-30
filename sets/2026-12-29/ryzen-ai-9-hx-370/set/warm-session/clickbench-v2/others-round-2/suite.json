@@ -1,0 +1,417 @@
+{
+  "runs": [
+    {
+      "engine": "duckdb",
+      "threads": 12,
+      "started_utc": "2026-12-29T23:54:21Z",
+      "elapsed_s": 121.958,
+      "other_busy_cpus": 0.1313,
+      "disk_read_bytes": 2195628032,
+      "watched": "socket",
+      "pinned_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "host_env": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "build/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/clickbench/bench_duckdb.py",
+        "--data-dir",
+        "build/clickbench-data/partitioned-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/clickbench-v2/others-round-2/duckdb-12t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb"
+      ],
+      "shared": true,
+      "total_elapsed_s": 147.4,
+      "status": "ok",
+      "result": "duckdb-12t-warm-session.json",
+      "sha256": "af50d1421391b3fce841349fa2ca98c5b46ae502f6bb82c70050105aa0858d29"
+    },
+    {
+      "engine": "datafusion-pushdown",
+      "threads": 12,
+      "started_utc": "2026-12-29T23:56:48Z",
+      "elapsed_s": 175.757,
+      "other_busy_cpus": 0.1004,
+      "disk_read_bytes": 4807458816,
+      "watched": "socket",
+      "pinned_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "host_env": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "build/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/clickbench/bench_datafusion.py",
+        "--data-dir",
+        "build/clickbench-data/partitioned-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/clickbench-v2/others-round-2/datafusion-pushdown-12t-warm-session.tmp.json",
+        "--configuration",
+        "datafusion-pushdown"
+      ],
+      "shared": true,
+      "total_elapsed_s": 219.21,
+      "status": "ok",
+      "result": "datafusion-pushdown-12t-warm-session.json",
+      "sha256": "f03c70318196f1fdc82be804f9cab51c4f28aa8b6066cce1abf510f58a5addc2"
+    },
+    {
+      "engine": "clickhouse-local",
+      "threads": 12,
+      "started_utc": "2026-12-30T00:00:27Z",
+      "elapsed_s": 101.507,
+      "other_busy_cpus": 0.079,
+      "disk_read_bytes": 1923006464,
+      "watched": "socket",
+      "pinned_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "host_env": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "build/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/clickbench/bench_clickhouse.py",
+        "--data-dir",
+        "build/clickbench-data/partitioned-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/clickbench-v2/others-round-2/clickhouse-local-12t-warm-session.tmp.json",
+        "--configuration",
+        "clickhouse-local"
+      ],
+      "shared": true,
+      "total_elapsed_s": 126.72,
+      "status": "ok",
+      "result": "clickhouse-local-12t-warm-session.json",
+      "sha256": "588139a30d30c9137430c75867a6202a4becb3ecd5bb9ef0332bd7d26b9ccf1d"
+    },
+    {
+      "engine": "duckdb-dev-metadata-cache",
+      "threads": 12,
+      "started_utc": "2026-12-30T00:02:34Z",
+      "elapsed_s": 108.207,
+      "other_busy_cpus": 0.0576,
+      "disk_read_bytes": 319209472,
+      "watched": "socket",
+      "pinned_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "host_env": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "build/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "--with",
+        "duckdb==2.1.0.dev2612211253",
+        "benchmarks/clickbench/bench_duckdb.py",
+        "--data-dir",
+        "build/clickbench-data/partitioned-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/clickbench-v2/others-round-2/duckdb-dev-metadata-cache-12t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb-dev-metadata-cache"
+      ],
+      "shared": true,
+      "total_elapsed_s": 134.22,
+      "status": "ok",
+      "result": "duckdb-dev-metadata-cache-12t-warm-session.json",
+      "sha256": "026bd1e2586b00d87054df8141e69fc78aac494f49a774a6894ffebcc8ab9d2d"
+    },
+    {
+      "engine": "duckdb-metadata-cache",
+      "threads": 12,
+      "started_utc": "2026-12-30T00:04:48Z",
+      "elapsed_s": 119.081,
+      "other_busy_cpus": 0.109,
+      "disk_read_bytes": 73080832,
+      "watched": "socket",
+      "pinned_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "host_env": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "build/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/clickbench/bench_duckdb.py",
+        "--data-dir",
+        "build/clickbench-data/partitioned-v2",
+        "--threads",
+        "12",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/clickbench-v2/others-round-2/duckdb-metadata-cache-12t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb-metadata-cache"
+      ],
+      "shared": true,
+      "total_elapsed_s": 144.48,
+      "status": "ok",
+      "result": "duckdb-metadata-cache-12t-warm-session.json",
+      "sha256": "96f5cee0df5dbee002e6328c50229c48e30245e167b57c0d42d51711a2ada06a"
+    }
+  ],
+  "benchmark": "clickbench",
+  "condition": "warm-session",
+  "dataset": "partitioned-100",
+  "rows": 99997497,
+  "partitions": 100,
+  "dataset_sha256": "2c89e0ce6419d8785529cd7e529793a0aec85bebff89dd3d80f94e6804505f92",
+  "files_sha256": "a2d35bc891ae4a7d474c3ad5989c11260eae69aa8f2fecdc3d19ab5eddc3e60d",
+  "manifest_sha256": "9670de5dbfda0ad773c5b83204aee402c2f3fc4682b5b07dfb1e37fc2a484dd3",
+  "rewrite": {
+    "source_manifest_sha256": "d20a5fb086e35d127d00ef593b6ca6bc44f98f159eb8f11fb0e694ae6028b52b",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "1170d54d07a3a76f820970ae3e7b5c90be573394",
+    "dirty": false
+  },
+  "queries": [
+    "Q00",
+    "Q01",
+    "Q02",
+    "Q03",
+    "Q04",
+    "Q05",
+    "Q06",
+    "Q07",
+    "Q08",
+    "Q09",
+    "Q10",
+    "Q11",
+    "Q12",
+    "Q13",
+    "Q14",
+    "Q15",
+    "Q16",
+    "Q17",
+    "Q18",
+    "Q19",
+    "Q20",
+    "Q21",
+    "Q22",
+    "Q23",
+    "Q24",
+    "Q25",
+    "Q26",
+    "Q27",
+    "Q28",
+    "Q29",
+    "Q30",
+    "Q31",
+    "Q32",
+    "Q33",
+    "Q34",
+    "Q35",
+    "Q36",
+    "Q37",
+    "Q38",
+    "Q39",
+    "Q40",
+    "Q41",
+    "Q42"
+  ],
+  "pin": "physical",
+  "numa_node": 0,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default",
+  "max_spill_bytes": "none",
+  "host": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "visible_cpus": 24,
+    "python": "3.14.4"
+  }
+}

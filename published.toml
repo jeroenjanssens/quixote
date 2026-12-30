@@ -1,35 +1,66 @@
 review = "reviews/2026-12-22-engine-settings.md"
-main = "f403a6a86ff168418675f6b49e0a6686153afda2"
-also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
-version = "0.6.0"
+main = "1170d54d07a3a76f820970ae3e7b5c90be573394"
+version = "0.7.0"
 machines = ["epyc-7763", "ryzen-ai-9-hx-370", "m5max"]
 older = "older-results.json"
 not_in_tables = ["chdb"]
 rounds = [
-  "sets/2026-12/epyc-7763/others",
-  "sets/2026-12/epyc-7763/chdb-and-clickhouse",
-  "sets/2026-12/epyc-7763/main",
-  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1",
-  "sets/2026-12/ryzen-ai-9-hx-370/others",
-  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse",
-  "sets/2026-12/ryzen-ai-9-hx-370/main",
-  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1",
-  "sets/2026-12/epyc-7763/clickbench-first-runs-of-one-night",
+  "sets/2026-12-29/epyc-7763/set",
+  "sets/2026-12/epyc-7763/chdb-and-clickhouse/first-run",
+  "sets/2026-12/epyc-7763/clickbench-first-runs-of-one-night/first-run",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/first-run",
+  "sets/2026-12/epyc-7763/main/first-run",
+  "sets/2026-12/epyc-7763/others/first-run",
+  "sets/2026-12-29/ryzen-ai-9-hx-370/set",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/warm-session/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/warm-session/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/main/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/main/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/main/warm-session/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/main/warm-session/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/others/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/others/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/others/warm-session/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/others/warm-session/tpch-100-v2",
   "sets/2026-12/m5max/others",
   "sets/2026-12/m5max/main",
   "sets/2026-12/m5max/clickhouse-26.12.9-and-duckdb-2.1"
 ]
 
+[[earlier]]
+machine = "epyc-7763"
+condition = "first-run"
+main = "f403a6a86ff168418675f6b49e0a6686153afda2"
+also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
+version = "0.6.0"
+
+[[earlier]]
+machine = "ryzen-ai-9-hx-370"
+data = ["tpch-100"]
+main = "f403a6a86ff168418675f6b49e0a6686153afda2"
+also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
+version = "0.6.0"
+
+[[earlier]]
+machine = "m5max"
+main = "f403a6a86ff168418675f6b49e0a6686153afda2"
+also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
+version = "0.6.0"
+
+[[later]]
+machine = "epyc-7763"
+threads = [32, 16, 8]
+
 [[chart]]
 name = "tpch-sf100-warm-session-totals"
 kind = "totals"
 title = "TPC-H SF 100, total of 22 queries"
-at = [["tpch-100/epyc-7763/warm-session", 64]]
-
-[[chart]]
-name = "tpch-sf100-warm-session-scaling"
-kind = "scaling"
-title = "TPC-H SF 100 by thread count"
 at = [["tpch-100/epyc-7763/warm-session", 64]]
 
 [[chart]]
@@ -68,7 +99,7 @@ kind = "runner_up"
 title = "TPC-H: Quixote and the next fastest engine"
 subtitle = "Bright: total time of Quixote SQL. Faint: the next fastest engine. Warm sessions"
 ours = "quixote-sql-open"
-at = [["tpch-100/epyc-7763/warm-session", 8], ["tpch-100/epyc-7763/warm-session", 16], ["tpch-100/epyc-7763/warm-session", 32], ["tpch-100/epyc-7763/warm-session", 64], ["tpch-10/ryzen-ai-9-hx-370/warm-session", 12], ["tpch-100/m5max/warm-session", 18]]
+at = [["tpch-100/epyc-7763/warm-session", 64], ["tpch-10/ryzen-ai-9-hx-370/warm-session", 12], ["tpch-100/m5max/warm-session", 18]]
 
 [[chart]]
 name = "clickbench-by-machine"
@@ -77,4 +108,4 @@ title = "ClickBench: who is faster depends on the machine"
 subtitle = "How much less time the faster of the two takes for all 43 queries, V1 files"
 engines = ["quixote-sql-open", "clickhouse-local"]
 files = "v1"
-at = [["clickbench/epyc-7763/warm-session", 8], ["clickbench/epyc-7763/warm-session", 16], ["clickbench/epyc-7763/warm-session", 32], ["clickbench/epyc-7763/warm-session", 64], ["clickbench/ryzen-ai-9-hx-370/warm-session", 12], ["clickbench/m5max/warm-session", 18]]
+at = [["clickbench/epyc-7763/warm-session", 64], ["clickbench/ryzen-ai-9-hx-370/warm-session", 12], ["clickbench/m5max/warm-session", 18]]
