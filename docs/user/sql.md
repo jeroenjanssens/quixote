@@ -422,8 +422,10 @@ not go together raise `TypeError`, as in `[1, 2]::VARCHAR`.
 ### Short forms
 
 - `SELECT * EXCLUDE (a, b)` leaves columns out, and `SELECT * REPLACE (upper(name)
-  AS name)` changes one in place. Both work after `t.*` too, and `EXCLUDE` comes
-  first. `EXCLUDE (t.id)` removes the column of one table only.
+  AS name)` changes one in place. `SELECT * RENAME (a AS id)` gives a column
+  another name. All three work after `t.*` too, in this order. `EXCLUDE (t.id)`
+  removes the column of one table only, and `RENAME (t.id AS key)` renames it. A
+  column can be in only one of the three lists.
 - `s.*` gives each field of the struct column `s` as a column, with `EXCLUDE` and
   `REPLACE` as after a table. In `REPLACE`, write the field with its struct:
   `s.* REPLACE (s.a * 10 AS a)`. If a table is called `s` too, `s.*` means the table.

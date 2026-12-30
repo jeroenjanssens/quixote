@@ -223,10 +223,13 @@ struct SelectItemAst {
   // Set only by the planner, for an item without an alias whose expression it has replaced: the name of the output, which
   // came from the text. Unlike an alias, no clause of the same SELECT can mean the item by it.
   std::string label;
-  // For a star: * EXCLUDE (column, ...) REPLACE (expression AS name, ...). The
+  // For a star: * EXCLUDE (column, ...) REPLACE (expression AS name, ...) RENAME (column AS name, ...). The
   // expressions are the star's args, where every walk over the tree finds them.
   std::vector<ExprAst> exclude;
   std::vector<std::string> replace;
+  // The columns to rename, as in `exclude`, and their new names.
+  std::vector<ExprAst> rename;
+  std::vector<std::string> rename_to;
 };
 
 enum class TableRefKind : uint8_t { Table, Subquery, TableFunc, Join };

@@ -1050,7 +1050,7 @@ class Parser {
     return q;
   }
 
-  // EXCLUDE and REPLACE after a star, each with a parenthesized list or one entry.
+  // EXCLUDE, REPLACE and RENAME after a star, in that order, each with a parenthesized list or one entry.
   void ParseStarModifiers(SelectItemAst& item) {
     auto parse_list = [&](auto&& entry) {
       if (!MatchSym("(")) return entry();
@@ -1062,18 +1062,17 @@ class Parser {
       if (!listed.insert(detail::FoldAscii(qualifier) + '\0' + detail::FoldAscii(name)).second)
         Fail(pos, "column '" + name + "' is listed twice after *");
     };
-    if (MatchKw("exclude")) {
-      parse_list([&]() {
-        auto col = Node(ExprKind::Column, Peek().pos);
+    auto column = [&]() {
+      auto col = Node(ExprKind::Column, Peek().pos);
+      col.text = ParseIdent();
+      if (MatchSym(".")) {
+        col.qualifier = std::move(col.text);
         col.text = ParseIdent();
-        if (MatchSym(".")) {
-          col.qualifier = std::move(col.text);
-          col.text = ParseIdent();
-        }
-        check_new(col.pos, col.qualifier, col.text);
-        item.exclude.push_back(std::move(col));
-      });
-    }
+      }
+      check_new(col.pos, col.qualifier, col.text);
+      return col;
+    };
+    if (MatchKw("exclude")) parse_list([&]() { item.exclude.push_back(column()); });
     if (MatchKw("replace")) {
       parse_list([&]() {
         item.expr.args.push_back(ParseExpr());
@@ -1083,6 +1082,13 @@ class Parser {
         check_new(pos, "", item.replace.back());
       });
       FinalizeExpr(item.expr);
+    }
+    if (MatchKw("rename")) {
+      parse_list([&]() {
+        item.rename.push_back(column());
+        ExpectKw("as");
+        item.rename_to.push_back(ParseIdent());
+      });
     }
   }
 

@@ -1,0 +1,122 @@
+# SELECT * RENAME (column AS name, ...) gives some of the columns of a star other names. It follows EXCLUDE and REPLACE.
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 'x', 2.5), (3, 'y', 4.5)) v(a, b, c)
+
+query
+SELECT * RENAME (a AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# Without parentheses for one column.
+query
+SELECT * RENAME a AS id FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+query
+SELECT * RENAME (a AS id, c AS value) FROM t ORDER BY id
+----
+id int64  b utf8    value decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# Names are matched without regard to case.
+query
+SELECT * RENAME ("A" AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# With EXCLUDE and REPLACE of other columns, in that order.
+query
+SELECT * EXCLUDE (c) REPLACE (upper(b) AS b) RENAME (a AS id) FROM t ORDER BY id
+----
+id int64  b utf8
+1         X
+3         Y
+
+# The star of one table, and a column named with its table.
+query
+SELECT t.* RENAME (a AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+query
+SELECT * RENAME (t.a AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# Of a join: the key of USING, and one of two columns of the same name.
+query
+SELECT * RENAME (a AS id) FROM (VALUES (1)) l(a) JOIN (VALUES (1)) r(a) USING (a)
+----
+id int64
+1
+
+query
+SELECT * RENAME (r.a AS other) FROM (VALUES (1)) l(a) JOIN (VALUES (2)) r(a) ON l.a + 1 = r.a
+----
+a int64  other int64
+1        2
+
+# A new name that another column has gets a number, as every repeated name does. DuckDB keeps both names as they are.
+skipif duckdb
+query
+SELECT * RENAME (a AS b) FROM t ORDER BY b_1
+----
+b int64  b_1 utf8    c decimal128(2, 1)
+1        x           2.5
+3        y           4.5
+
+statement error Invalid
+SELECT * EXCLUDE (a) RENAME (a AS id) FROM t
+----
+listed twice
+
+statement error Invalid
+SELECT * REPLACE (a + 1 AS a) RENAME (a AS id) FROM t
+----
+listed twice
+
+# A column that a qualified name excludes cannot be renamed by its bare name either.
+statement error Invalid
+SELECT * EXCLUDE (t.a) RENAME (a AS id) FROM t
+----
+in both EXCLUDE and RENAME
+
+# A column that is not there is an error, as it is in EXCLUDE and REPLACE. DuckDB leaves the columns as they are.
+skipif duckdb
+statement error Invalid
+SELECT * RENAME (z AS id) FROM t
+----
+no column 'z' in RENAME to rename
+
+# A column twice, as in EXCLUDE and REPLACE. DuckDB takes the last name.
+skipif duckdb
+statement error Invalid
+SELECT * RENAME (a AS id, a AS other) FROM t
+----
+listed twice
+
+# A bare name of two columns, as in REPLACE. DuckDB gives both the new name.
+skipif duckdb
+statement error Invalid
+SELECT * RENAME (a AS other) FROM (VALUES (1)) l(a) JOIN (VALUES (2)) r(a) ON l.a + 1 = r.a
+----
+names more than one column
+
+# RENAME comes after REPLACE.
+statement error Invalid
+SELECT * RENAME (a AS id) REPLACE (2 AS a) FROM t
+----
+REPLACE

@@ -2156,19 +2156,26 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
       const std::string fq = detail::FoldAscii(it.expr.qualifier);
       const auto [value, fields] = FieldsOfStar(it.expr, cols);
       size_t matched = 0;
-      std::vector<bool> excluded(it.exclude.size()), replaced(it.replace.size());
+      std::vector<bool> excluded(it.exclude.size()), replaced(it.replace.size()), renamed(it.rename.size());
+      // Whether a column of EXCLUDE or RENAME means `c`. A bare name reaches only what the star shows, a qualified one
+      // also the columns that USING merged.
+      auto means = [&](const ExprAst& e, const ColumnRef& c) {
+        if (detail::FoldAscii(e.text) != c.folded_name) return false;
+        return e.qualifier.empty() ? !(c.hidden && fq.empty()) : detail::FoldAscii(e.qualifier) == c.folded_qualifier;
+      };
       auto exclude = [&](const ColumnRef& c) {
         bool hit = false;
         for (size_t i = 0; i < it.exclude.size(); ++i) {
-          const auto& e = it.exclude[i];
-          if (detail::FoldAscii(e.text) != c.folded_name) continue;
-          // A bare name reaches only what the star shows, a qualified one also the
-          // columns that USING merged.
-          if (e.qualifier.empty() ? c.hidden && fq.empty() : detail::FoldAscii(e.qualifier) != c.folded_qualifier)
-            continue;
+          if (!means(it.exclude[i], c)) continue;
           excluded[i] = hit = true;
         }
         return hit;
+      };
+      // The entry of RENAME that means `c`, if one does.
+      auto rename = [&](const ColumnRef& c) -> std::optional<size_t> {
+        for (size_t i = 0; i < it.rename.size(); ++i)
+          if (means(it.rename[i], c)) return i;
+        return std::nullopt;
       };
       // A column that USING merged goes when every column behind it does.
       auto merged_from_excluded = [&](const ColumnRef& c) {
@@ -2180,7 +2187,11 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
       for (const auto& c : value ? fields : cols) {
         if (c.second_name || (!fq.empty() && c.folded_qualifier != fq)) continue;
         if (!c.hidden || !fq.empty()) ++matched;
-        if (exclude(c) || merged_from_excluded(c)) continue;
+        if (exclude(c) || merged_from_excluded(c)) {
+          if (const auto i = rename(c))
+            Fail(it.rename[*i].pos, "column '" + it.rename[*i].text + "' is in both EXCLUDE and RENAME");
+          continue;
+        }
         // alias.* keeps that input's own columns, including USING keys that the
         // unqualified star shows once as merged columns.
         if (c.hidden && fq.empty()) continue;
@@ -2193,13 +2204,21 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
         // A field has its name without an alias. An alias would stand for the field in the rest of the query.
         if (value) expanded.expr = FieldOf(*value, c.name, it.expr.pos);
         else expanded.alias = c.name;
+        bool replaced_here = false;
         for (size_t i = 0; i < it.replace.size(); ++i) {
           if (detail::FoldAscii(it.replace[i]) != c.folded_name) continue;
           if (replaced[i])
             Fail(it.expr.args[i].pos, "column '" + it.replace[i] + "' in REPLACE names more than one column");
-          replaced[i] = true;
+          replaced[i] = replaced_here = true;
           expanded.expr = it.expr.args[i];
           expanded.alias = it.replace[i];
+        }
+        if (const auto i = rename(c)) {
+          if (renamed[*i]) Fail(it.rename[*i].pos, "column '" + it.rename[*i].text + "' in RENAME names more than one column");
+          if (replaced_here)
+            Fail(it.rename[*i].pos, "column '" + it.rename[*i].text + "' is in both REPLACE and RENAME");
+          renamed[*i] = true;
+          expanded.alias = it.rename_to[*i];
         }
         if (c.unreadable && expanded.expr.physical == c.physical)
           Fail(it.expr.pos, c.unreadable->why + ". Name the columns to read, or leave this one out with EXCLUDE", ErrorCode::NotImplemented);
@@ -2221,6 +2240,9 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
       }
       for (size_t i = 0; i < replaced.size(); ++i) {
         if (!replaced[i]) Fail(it.expr.args[i].pos, "no column '" + it.replace[i] + "' in REPLACE to replace");
+      }
+      for (size_t i = 0; i < renamed.size(); ++i) {
+        if (!renamed[i]) Fail(it.rename[i].pos, "no column '" + it.rename[i].text + "' in RENAME to rename");
       }
     } else {
       out.push_back(it);
