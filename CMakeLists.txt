@@ -732,8 +732,9 @@ if(QUIXOTE_BUILD_CLI)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
      AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
     # It runs where the wheels run: the C++ runtime is linked in, glibc is not. Not with sanitizers: GCC's ASan finds
-    # the __cxa_throw it intercepts in a shared libstdc++.
-    target_link_options(quixote_cli PRIVATE -static-libstdc++ -static-libgcc)
+    # the __cxa_throw it intercepts in a shared libstdc++. And without -static-libgcc: std::call_once runs its function
+    # through glibc, which unwinds with the shared libgcc, so an error thrown there would end the program.
+    target_link_options(quixote_cli PRIVATE -static-libstdc++)
   endif()
   install(TARGETS quixote_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Development)
   if(QUIXOTE_BUILD_PYTHON AND DEFINED SKBUILD_SCRIPTS_DIR)

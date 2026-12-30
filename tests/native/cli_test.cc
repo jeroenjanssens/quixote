@@ -287,7 +287,8 @@ int main(int argc, char** argv) {
       const auto spill = Start({.args = {"--memory-limit", "64MB", "-c",
                                          "SELECT count(*) AS n FROM (SELECT md5(range::VARCHAR) AS h FROM range(3000000) ORDER BY h)"},
                                 .env = {"TMPDIR=" + locked.string()}});
-      CHECK(spill.status == 1 && Contains(spill.err, std::filesystem::canonical(locked).string()));
+      Expect(spill, 1, "", "a spill to an unwritable TMPDIR");
+      CHECK(Contains(spill.err, std::filesystem::canonical(locked).string()));
     }
     std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
   }
