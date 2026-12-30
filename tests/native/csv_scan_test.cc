@@ -299,6 +299,17 @@ void NamedCases() {
     CHECK(unterminated.error.find("the quote that opens on line 3 is never closed") != std::string::npos);
     const auto utf8 = Read(Bytes("invalid_utf8.csv"), {}, 3, 4);
     CHECK(utf8.error.find("line 3: invalid UTF-8") != std::string::npos);
+    // One bad byte among rows of ASCII: in a row at the start, the middle or the end, with a last line break or not.
+    for (const size_t bad : {size_t{0}, size_t{700}, size_t{1499}})
+      for (const bool ends : {true, false})
+        for (const uint64_t chunk : {uint64_t{64}, uint64_t{4096}, uint64_t{0}})
+          for (const auto source : {Source::kText, Source::kInOrder}) {
+            std::string text = "a,b\n";
+            for (size_t r = 0; r < 1500; ++r) text += r == bad ? "abc,d\xffg\n" : "abc,defg\n";
+            if (!ends) text.pop_back();
+            const auto answer = Read(text, {.header = true}, chunk, 4, {}, false, false, source);
+            CHECK(Contains(answer.error, "line " + std::to_string(bad + 2) + ": invalid UTF-8"));
+          }
     const auto stray = Read(Bytes("stray_quote.csv"), {}, 2, 4);
     CHECK(stray.error.find("line 3: text after the closing quote") != std::string::npos);
     const auto long_rows = Read(Bytes("long_rows.csv"), {}, 5, 4);

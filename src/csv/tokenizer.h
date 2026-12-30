@@ -3,9 +3,14 @@
 
 // The CSV state machine of docs/design/csv.md, as a scalar reference. Pass 1 counts the rows of a chunk from one start
 // state; pass 2 hands the fields of its rows to a consumer. Both run this one machine, so they agree by construction.
+// The machine takes a byte at a time. Where the next bytes hold nothing unusual, it takes them 64 at a time instead, and
+// it skips the inside of long fields. Run<false> does neither; csv_tokenizer_test compares the two.
 
+#include "csv/block.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -102,7 +107,7 @@ enum State : uint8_t {
 // end, or to the end of `bytes`. With `at_eof`, the end of `bytes` is the end of the input: a row without a final
 // terminator ends there, and an open quote is an error. A run stops at its first fault, because nothing after one is
 // ever read, and after `row_limit` rows, at the start of the next one.
-template <class Out>
+template <bool kBlocks = true, class Out>
 RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start start, const Dialect& dialect, Out& out,
               bool finish_row = false, bool at_eof = false, uint64_t row_limit = UINT64_MAX) {
   using namespace machine;
@@ -180,7 +185,103 @@ RunResult Run(std::span<const char> bytes, uint64_t begin, uint64_t end, Start s
 
   uint64_t i = begin;
   const uint64_t limit = finish_row ? size : end;
+  uint64_t machine_until = begin;  // the machine takes the bytes before this
   for (; i < limit; ++i) {
+    if constexpr (kBlocks) {
+      // The rest of a row that started before `end` can go on past it, one byte at a time.
+      if (state <= kUnquoted && i >= machine_until && i < end && end - i >= kBlock && result.rows < row_limit &&
+          dialect.max_line_size >= (head ? 0 : i - row_start) + kBlock) {
+        // Unquoted fields and the ends of their rows, as far as they go in 64 bytes. The machine gets the first byte
+        // that can mean anything else. No row can get too long here.
+        const Block block(data + i);
+        const uint64_t newlines = block.Equal('\n'), returns = block.Equal('\r');
+        // A \r is usual with its \n behind it, in the same 64 bytes.
+        uint64_t odd = block.Equal(quote) | (returns & ~(newlines >> 1));
+        if (dialect.has_comment) odd |= block.Equal(dialect.comment);
+        const uint64_t usual = odd ? BitsBelow(std::countr_zero(odd)) : ~uint64_t{0};
+        uint64_t delimiters = block.Equal(delimiter) & usual, ends = newlines & usual;
+        if (state == kRowStart) row_start = i;
+        if (state == kRowStart || state == kFieldStart) {
+          field_begin = i;
+          flags = kFieldPlain;
+        }
+        const uint64_t from = i;
+        uint64_t next = i;  // after the last delimiter or line end taken
+        auto take_end = [&](int bit) {
+          const uint64_t after = from + static_cast<uint64_t>(bit) + 1;
+          const uint64_t at = after - 1 - (bit ? (returns >> (bit - 1)) & 1 : 0);
+          if (state == kRowStart && at == next) {
+            if (!blank(at, after)) return false;
+          } else {
+            field(at);
+            if (!end_row(at, after)) return false;
+          }
+          state = kRowStart;
+          next = field_begin = after;
+          flags = kFieldPlain;
+          return true;
+        };
+        auto take_delimiter = [&](int bit) {
+          field(from + static_cast<uint64_t>(bit));
+          state = kFieldStart;
+          next = field_begin = from + static_cast<uint64_t>(bit) + 1;
+          flags = kFieldPlain;
+        };
+        if constexpr (Out::kEmits) {
+          for (uint64_t left = delimiters | ends; left; left &= left - 1) {
+            const int bit = std::countr_zero(left);
+            if ((delimiters >> bit) & 1) {
+              take_delimiter(bit);
+            } else {
+              if (!take_end(bit)) goto done;
+              if (result.rows >= row_limit) break;
+            }
+          }
+        } else {
+          // Of the delimiters, only how many a row has counts.
+          for (; ends && result.rows < row_limit; ends &= ends - 1) {
+            const int bit = std::countr_zero(ends);
+            if (const uint64_t before = delimiters & BitsBelow(bit)) {
+              fields += static_cast<uint64_t>(std::popcount(before));
+              delimiters ^= before;
+              state = kFieldStart;
+            }
+            if (!take_end(bit)) goto done;
+          }
+          if (delimiters && result.rows < row_limit) {
+            fields += static_cast<uint64_t>(std::popcount(delimiters)) - 1;
+            take_delimiter(63 - std::countl_zero(delimiters));
+          }
+        }
+        // The next 64 bytes start after what was taken, unless the machine has to get past something first.
+        if (odd) machine_until = from + static_cast<uint64_t>(std::countr_zero(odd)) + 1;
+        else if (next == from) machine_until = from + kBlock;
+        if (next > from) {
+          i = next - 1;
+          continue;
+        }
+      }
+      if (state == kUnquoted || state == kQuoted || state == kComment) {
+        // Skips to the next byte that can end the field or the comment, or that makes its row too long.
+        const uint64_t most = dialect.max_line_size;
+        const uint64_t until = head || most >= limit - row_start ? limit : row_start + most + 1;
+        while (i < until && until - i >= kBlock) {
+          const Block block(data + i);
+          uint64_t stops;
+          if (state == kQuoted) {
+            stops = block.Equal(quote) | (doubled ? 0 : block.Equal(escape));
+          } else {
+            stops = block.Equal('\n') | block.Equal('\r') | (state == kUnquoted ? block.Equal(delimiter) : 0);
+          }
+          if (stops) {
+            i += static_cast<uint64_t>(std::countr_zero(stops));
+            break;
+          }
+          i += kBlock;
+        }
+        if (i >= limit) break;
+      }
+    }
     if ((i >= end || result.rows >= row_limit) && (state == kRowStart || state == kCr)) {
       // A \r\n that ends the last row of the run: the next row starts after the \n.
       if (state == kCr && data[i] == '\n') {

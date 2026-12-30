@@ -42,7 +42,13 @@ namespace {
 
 constexpr uint64_t kNone = std::numeric_limits<uint64_t>::max();
 constexpr uint64_t kBatchRows = uint64_t{1} << 16;
+// A value of this size or less is copied as this many bytes, in one instruction.
+constexpr uint64_t kShortCopy = 16;
 constexpr uint64_t kReadStep = uint64_t{64} << 10;
+// A chunk of a file, and the index of a batch's fields, stay in the cache of a core: with larger ones, many threads wait
+// for memory. Input read in order has one reader at a time, which hands over fewer and larger chunks.
+constexpr uint64_t kFileChunkBytes = uint64_t{512} << 10, kOrderedChunkBytes = uint64_t{8} << 20;
+constexpr uint64_t kIndexBytes = uint64_t{256} << 10;
 
 // What the plan knows, shared by every scan of it.
 struct Planned {
@@ -70,10 +76,15 @@ uint64_t SaturatingAdd(uint64_t a, uint64_t b) {
 
 // Line terminators in bytes, counted as the machine ends lines: \r\n once, a lone \r once.
 uint64_t CountLines(const char* data, uint64_t size) {
-  uint64_t lines = 0;
-  for (uint64_t i = 0; i < size; ++i) {
-    const char c = data[i];
-    lines += c == '\n' || (c == '\r' && (i + 1 >= size || data[i + 1] != '\n'));
+  if (!size) return 0;
+  uint64_t lines = data[size - 1] == '\n' || data[size - 1] == '\r';
+  // Counts in bytes, which a compiler does many at a time, and adds them up before a byte can overflow.
+  for (uint64_t i = 0; i + 1 < size;) {
+    const uint64_t stop = std::min(size - 1, i + 255);
+    uint8_t some = 0;
+    for (; i < stop; ++i)
+      some = static_cast<uint8_t>(some + ((data[i] == '\n') | ((data[i] == '\r') & (data[i + 1] != '\n'))));
+    lines += some;
   }
   return lines;
 }
@@ -139,9 +150,14 @@ class ChunkTable {
 
 // One field of a row in a batch, relative to the bytes it was read from.
 struct FieldRef {
-  uint64_t begin = 0, end = 0;
-  uint8_t flags = 0;
-  bool present = false;
+  uint64_t begin = 0;
+  uint64_t rest = 0;  // its size, whether the row has it, and its flags
+  static constexpr uint64_t kPresent = 8;
+  static FieldRef Of(uint64_t begin, uint64_t end, uint8_t flags) { return {begin, (end - begin) << 4 | kPresent | flags}; }
+  uint64_t size() const { return rest >> 4; }
+  uint64_t end() const { return begin + size(); }
+  uint8_t flags() const { return rest & 7; }
+  bool present() const { return rest & kPresent; }
 };
 
 template <class T>
@@ -168,8 +184,7 @@ class State final : public ScanState {
     for (size_t column : outputs_) want(column);
     // A count needs no field: the rows that pass 1 counted are enough, unless short rows are errors.
     counts_only_ = wanted_.empty() && plan_->options.null_padding;
-    // The field index of a batch stays near 16 MiB however many columns are converted.
-    batch_rows_ = std::clamp<uint64_t>((uint64_t{16} << 20) / (sizeof(FieldRef) * std::max<size_t>(wanted_.size(), 1)),
+    batch_rows_ = std::clamp<uint64_t>(kIndexBytes / (sizeof(FieldRef) * std::max<size_t>(wanted_.size(), 1)),
                                        256, kBatchRows);
     contexts_.reserve(contexts);
     for (size_t i = 0; i < contexts; ++i) contexts_.emplace_back(resource_.get());
@@ -294,6 +309,8 @@ class State final : public ScanState {
     PmrVector<uint8_t> selected;
     std::span<const char> batch_bytes;
     uint64_t batch_rows = 0, batch_first_row = 0;
+    uint64_t batch_from = 0, batch_to = 0;  // the part of batch_bytes that has its rows
+    std::optional<bool> batch_ascii;        // whether that is all ASCII, once somebody asked
     uint64_t batch_line_base = kNone;  // the line at batch_bytes[0], or kNone for the chunk's own bytes
     std::string scratch;
     std::vector<Column> columns;  // by slot of wanted_
@@ -851,6 +868,17 @@ class State final : public ScanState {
     return chunk.first_line + CountLines(chunk.data(), offset);
   }
 
+  // Whether the bytes of the batch's rows are all ASCII.
+  static bool AsciiBatch(Context& c) {
+    if (!c.batch_ascii) {
+      uint8_t any = 0;
+      const char* data = c.batch_bytes.data();
+      for (uint64_t i = c.batch_from; i < c.batch_to; ++i) any |= static_cast<uint8_t>(data[i]);
+      c.batch_ascii = any < 0x80;
+    }
+    return *c.batch_ascii;
+  }
+
   // Fills slot `slot` of the batch, for the rows that `selected` marks, or all. Returns the first row whose value does
   // not fit, or the number of rows, with the error in `error`.
   uint64_t Fill(Context& c, size_t slot, std::span<const uint8_t> selected, std::string& error);
@@ -896,34 +924,27 @@ class State final : public ScanState {
   bool caller_may_stop_ = false;
 };
 
-// The fields of a batch, for the columns that the scan converts.
+// The fields of a batch, for the columns that the scan converts. The arrays have room for all rows of the run.
 struct Collect {
   static constexpr bool kEmits = true;
-  const std::vector<size_t>& slot_of;
-  size_t wanted;
-  PmrVector<FieldRef>& fields;
-  PmrVector<uint64_t>& row_begin;
-  PmrVector<uint32_t>& row_fields;
+  const size_t* slot_of;
+  size_t columns, wanted;
+  FieldRef* row;
+  uint64_t* row_begin;
+  uint32_t* row_fields;
+  uint64_t rows = 0;
   uint64_t column = 0;
-  bool open = false;
   void Field(uint64_t begin, uint64_t end, uint8_t flags) {
-    if (!open) {
-      open = true;
-      fields.resize(fields.size() + wanted);
-      row_begin.push_back(begin);
-    }
-    if (column < slot_of.size() && slot_of[column] != kNone)
-      fields[fields.size() - wanted + slot_of[column]] = {begin, end, flags, true};
+    if (column == 0) row_begin[rows] = begin;
+    if (column < columns && slot_of[column] != kNone) row[slot_of[column]] = FieldRef::Of(begin, end, flags);
     ++column;
   }
   void EndRow() {
-    if (!open) {
-      fields.resize(fields.size() + wanted);
-      row_begin.push_back(0);
-    }
-    row_fields.push_back(static_cast<uint32_t>(column));
+    for (uint64_t c = column; c < columns; ++c)
+      if (slot_of[c] != kNone) row[slot_of[c]] = {};
+    row_fields[rows++] = static_cast<uint32_t>(column);
+    row += wanted;
     column = 0;
-    open = false;
   }
 };
 
@@ -932,23 +953,26 @@ std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std:
                                              uint64_t line_base, uint64_t max_rows, ScanWork& work) {
   const auto& plan = *plan_;
   const size_t wanted = wanted_.size();
-  c.fields.clear();
-  c.row_begin.clear();
-  c.row_fields.clear();
-  Collect collect{slot_of_, wanted, c.fields, c.row_begin, c.row_fields};
+  if (c.row_begin.size() < limit) {
+    c.fields.resize(limit * wanted);
+    c.row_begin.resize(limit);
+    c.row_fields.resize(limit);
+  }
+  Collect collect{slot_of_.data(), slot_of_.size(), wanted, c.fields.data(), c.row_begin.data(), c.row_fields.data()};
   const bool tail = line_base != kNone;
   const auto run = Run(bytes, at, end, Start::kRow, plan.sniffed.dialect, collect, tail, eof, limit);
-  if (tail && c.row_fields.size() != 1) {
+  if (tail && collect.rows != 1) {
     // Resolution proved that the row ends; read again, it does not.
     throw FileError(std::errc::io_error, "CSV file changed since planning", plan.input->path());
   }
-  uint64_t rows = c.row_fields.size();
-  c.fields.resize(rows * wanted);
-  c.row_begin.resize(rows);
+  uint64_t rows = collect.rows;
   auto& chunk = chunks_[c.holding];
   if (!tail) c.at = run.row_ended ? run.last_row_end : end;
   c.batch_bytes = bytes;
   c.batch_line_base = line_base;
+  c.batch_from = at;
+  c.batch_to = run.row_ended ? run.last_row_end : at;
+  c.batch_ascii.reset();
   // A short row, when NULLs may not pad it.
   if (!plan.options.null_padding) {
     for (uint64_t r = 0; r < rows; ++r)
@@ -1003,7 +1027,7 @@ std::optional<ScanResult> State::ConvertRows(QueryState& query, Context& c, std:
     selection = selected.first(kept);
   }
   c.batch_rows = rows;
-  if (rows < c.row_fields.size()) {
+  if (rows < collect.rows) {
     // An error ends what this chunk delivers.
     c.at = chunk.end - chunk.begin;
     c.tail_done = true;
@@ -1044,12 +1068,19 @@ uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected,
   // The raw text of a field, and whether it is NULL in this column. A row that the filter dropped is NULL.
   auto text_of = [&](uint64_t r, bool& null) -> std::string_view {
     const FieldRef& field = field_at(r);
-    if (!field.present || (!selected.empty() && !selected[r])) {
+    if (!field.present() || (!selected.empty() && !selected[r])) {
       null = true;
       return {};
     }
-    const std::string_view raw = Decode(bytes, field.begin, field.end, field.flags, dialect, c.scratch);
-    null = IsNullField(raw, (field.flags & kFieldQuoted) != 0, type, options);
+    const std::string_view raw = field.flags() & (kFieldEscaped | kFieldMixed)
+                                     ? Decode(bytes, field.begin, field.end(), field.flags(), dialect, c.scratch)
+                                     : std::string_view(bytes.data() + field.begin, field.size());
+    // Most values can be told from NULL by their first byte: NULL is empty, spaces, or a word that starts with an n.
+    if (!options.nullstr && !raw.empty() && raw[0] > ' ' && (type == CsvType::kVarchar || (raw[0] | 0x20) != 'n')) {
+      null = false;
+      return raw;
+    }
+    null = IsNullField(raw, (field.flags() & kFieldQuoted) != 0, type, options);
     return raw;
   };
   auto fail = [&](uint64_t r, std::string_view raw) {
@@ -1078,7 +1109,8 @@ uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected,
         ++nulls;
         continue;
       }
-      if (!parse(TrimSpaces(raw), out[r])) {
+      const bool spaces = !raw.empty() && (IsSpace(raw.front()) || IsSpace(raw.back()));
+      if (!parse(spaces ? TrimSpaces(raw) : raw, out[r])) {
         misfit(r, raw);
         out[r] = T{};
         ++nulls;
@@ -1114,13 +1146,16 @@ uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected,
       break;
     }
     case CsvType::kBigint:
-      fixed.operator()<int64_t>([](std::string_view text, int64_t& out) { return ParseBigint(text, out); });
+      fixed.operator()<int64_t>([](std::string_view text, int64_t& out) {
+        return ParseShortInteger(text, out) || ParseBigint(text, out);
+      });
       break;
     case CsvType::kDecimal:
       fixed.operator()<__int128>([](std::string_view text, __int128& out) { return ParseDecimal38(text, out); });
       break;
     case CsvType::kDouble:
       fixed.operator()<double>([](std::string_view text, double& out) {
+        if (ParseShortDecimal(text, out)) return true;
         NumberShape shape;
         return ParseDouble(text, out, &shape) && !shape.inexact_integer;
       });
@@ -1155,13 +1190,15 @@ uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected,
       // Decoding never makes a field longer, and Latin-1 at most doubles it: that bounds the text of the batch, which
       // goes straight into its buffer.
       uint64_t bound = 0;
-      for (uint64_t r = 0; r < rows; ++r) bound += field_at(r).end - field_at(r).begin;
+      for (uint64_t r = 0; r < rows; ++r) bound += field_at(r).size();
       if (options.latin1) bound *= 2;
       if (bound > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
         throw EngineError(ErrorCode::ResourceLimit, plan.Where() + ": a batch has more than 2 GiB of text");
       auto offset_buffer = MutableBuffer::Allocate(budget_, (rows + 1) * sizeof(int32_t));
       auto* offs = reinterpret_cast<int32_t*>(offset_buffer.data());
-      auto text_buffer = MutableBuffer::Allocate(budget_, std::max<uint64_t>(bound, 1));
+      // Text that is all ASCII is valid, and one look at the whole batch is cheaper than one at each value.
+      const bool ascii = !options.latin1 && AsciiBatch(c);
+      auto text_buffer = MutableBuffer::Allocate(budget_, bound + kShortCopy);
       auto* text = reinterpret_cast<char*>(text_buffer.data());
       uint64_t size = 0;
       offs[0] = 0;
@@ -1182,7 +1219,12 @@ uint64_t State::Fill(Context& c, size_t slot, std::span<const uint8_t> selected,
             }
           }
           valid[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
-        } else if (!IsValidUtf8(raw)) {
+        } else if (ascii && raw.size() <= kShortCopy && raw.data() >= bytes.data() &&
+                   raw.data() + kShortCopy <= bytes.data() + bytes.size()) {
+          std::memcpy(text + size, raw.data(), kShortCopy);  // past its end too, which the next value replaces
+          size += raw.size();
+          valid[r / 8] |= static_cast<uint8_t>(1u << (r % 8));
+        } else if (!ascii && !IsValidUtf8(raw)) {
           if (good == rows) {
             error = "line " + std::to_string(LineAt(c, field_at(r).begin)) + ": invalid UTF-8 in column " +
                     plan.schema.fields[column].name + "; encoding='latin-1' reads Latin-1 text";
@@ -1231,7 +1273,7 @@ std::shared_ptr<ScanPlan> MakeCsvScan(std::shared_ptr<CsvInput> input, const Csv
   auto planned = std::make_shared<Planned>();
   planned->input = std::move(input);
   planned->options = options;
-  planned->chunk_bytes = std::max<uint64_t>(settings.chunk_bytes, 1);
+  planned->chunk_bytes = settings.chunk_bytes ? settings.chunk_bytes : planned->input->InOrder() ? kOrderedChunkBytes : kFileChunkBytes;
   // A sample of a number of rows is cut to fit; one of the whole file cannot be.
   const bool whole_file = options.sample_bytes == CsvOptions::kWholeFile;
   const std::string where = "CSV file '" + planned->input->path() + "'";

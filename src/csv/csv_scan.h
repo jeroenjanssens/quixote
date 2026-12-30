@@ -16,7 +16,8 @@ namespace quixote::detail::csv {
 
 struct CsvScanSettings {
   // The nominal size of a chunk. Tests make it small to put boundaries everywhere.
-  uint64_t chunk_bytes = uint64_t{8} << 20;
+  // 0: what suits the input.
+  uint64_t chunk_bytes = 0;
 };
 
 // Sniffs the input and plans a scan of it, and gives what the sniffer found to `sniffed` if that is not null. Throws

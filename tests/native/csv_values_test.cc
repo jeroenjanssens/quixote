@@ -45,6 +45,29 @@ size_t NaiveValidPrefix(std::string_view text) {
 }  // namespace
 
 int main() {
+  // The short ways take only what the general ones take, with the same value, and do take the usual numbers.
+  {
+    std::mt19937_64 random(11);
+    size_t integers = 0, decimals = 0;
+    for (int round = 0; round < 400'000; ++round) {
+      std::string text;
+      const size_t size = random() % 19;
+      for (size_t i = 0; i < size; ++i) text += random() % 12 ? char('0' + random() % 10) : "-+.. e"[random() % 6];
+      if (random() % 4 == 0) text = std::to_string(int64_t(random()) >> (random() % 64));
+      int64_t a = 0, b = 0;
+      if (ParseShortInteger(text, a)) CHECK(++integers && ParseBigint(text, b) && a == b);
+      double x = 0, y = 0;
+      NumberShape shape;
+      if (ParseShortDecimal(text, x))
+        CHECK(++decimals && ParseDouble(text, y, &shape) && !shape.inexact_integer && x == y && std::signbit(x) == std::signbit(y));
+    }
+    CHECK(integers > 50'000 && decimals > 100'000);
+    int64_t whole;
+    double number;
+    CHECK(ParseShortInteger("-42", whole) && whole == -42 && ParseShortDecimal("59.83", number) && number == 59.83);
+    for (const char* text : {"", "-", ".", "-.5", ".5", "01", "00.5", "1.2.3", "+1", "1e5", "1234567890123456"})
+      CHECK(!ParseShortDecimal(text, number) && !(text[0] != '.' && ParseShortInteger(text, whole)));
+  }
   int64_t integer = 0;
   CHECK(ParseBigint("0", integer) && integer == 0);
   CHECK(ParseBigint("-0", integer) && integer == 0);

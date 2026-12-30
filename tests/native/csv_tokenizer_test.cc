@@ -2,6 +2,7 @@
 #include "check.h"
 #include "csv/resolve.h"
 #include "csv/tokenizer.h"
+#include <algorithm>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -104,6 +105,82 @@ void CheckEveryCut(std::string_view text, const Dialect& dialect = {}) {
     for (size_t b = a + 1; b < cuts.size(); ++b) CheckChunked(text, {cuts[a], cuts[b]}, dialect);
 }
 
+// Every field, row and part of the result, for Run with and without its blocks of 64 bytes.
+struct Trace {
+  static constexpr bool kEmits = true;
+  std::vector<uint64_t> seen;
+  void Field(uint64_t begin, uint64_t end, uint8_t flags) { seen.insert(seen.end(), {begin, end, flags}); }
+  void EndRow() { seen.push_back(UINT64_MAX); }
+};
+
+std::vector<uint64_t> Everything(const RunResult& r) {
+  std::vector<uint64_t> out{uint64_t(r.end), r.rows, r.first_row_end, r.last_row_end, r.row_ended, r.head_fields,
+                            r.head_end, r.tail_fields, r.open_quote_here, uint64_t(r.fault.problem)};
+  if (r.tail_fields) out.push_back(r.tail_start);
+  if (r.open_quote_here) out.push_back(r.open_quote);
+  if (r.fault.problem != Problem::kNone) out.insert(out.end(), {r.fault.offset, r.fault.row, r.fault.fields});
+  return out;
+}
+
+void CheckBlocks(std::string_view text, uint64_t begin, uint64_t end, Start start, const Dialect& dialect, bool finish_row,
+                 bool at_eof, uint64_t row_limit) {
+  const std::span<const char> bytes(text.data(), text.size());
+  Trace machine, blocks;
+  CountOnly none;
+  const auto expected = Everything(Run<false>(bytes, begin, end, start, dialect, machine, finish_row, at_eof, row_limit));
+  const bool same = Everything(Run(bytes, begin, end, start, dialect, blocks, finish_row, at_eof, row_limit)) == expected &&
+                    machine.seen == blocks.seen &&
+                    Everything(Run(bytes, begin, end, start, dialect, none, finish_row, at_eof, row_limit)) == expected;
+  if (!same)
+    std::fprintf(stderr, "blocks differ: [%llu, %llu) of %zu, start %d, columns %u, strict %d, most %llu, limit %llu\n%.*s\n",
+                 static_cast<unsigned long long>(begin), static_cast<unsigned long long>(end), text.size(), int(start),
+                 dialect.columns, dialect.strict, static_cast<unsigned long long>(dialect.max_line_size),
+                 static_cast<unsigned long long>(row_limit), static_cast<int>(text.size()), text.data());
+  CHECK(same);
+}
+
+// Random text, from plain rows to nothing but special bytes, under every kind of dialect.
+void BlocksTest() {
+  std::mt19937 random(7);
+  const auto pick = [&](size_t n) { return size_t(random() % n); };
+  size_t faults = 0, long_fields = 0;
+  for (int round = 0; round < 60'000; ++round) {
+    Dialect dialect;
+    dialect.delimiter = ",;\t "[pick(8) < 5 ? 0 : pick(4)];
+    if (pick(5) == 0) dialect.escape = '\\';
+    if (pick(6) == 0) dialect.has_comment = true, dialect.comment = '#';
+    dialect.strict = pick(3) != 0;
+    dialect.columns = static_cast<uint32_t>(pick(3) ? pick(5) : 0);
+    if (pick(3) == 0) dialect.max_line_size = pick(300);
+    const size_t odd = std::vector<size_t>{0, 2, 10, 60}[pick(4)], most = std::vector<size_t>{3, 12, 150}[pick(3)];
+    const char* const line_end = std::vector<const char*>{"\n", "\r\n", "\r"}[pick(10) < 5 ? 0 : pick(3)];
+    std::string text;
+    while (text.size() < 700) {
+      const size_t fields = pick(8) ? std::max<size_t>(dialect.columns, 1) : pick(7);
+      for (size_t f = 0; f < fields; ++f) {
+        if (f) text += dialect.delimiter;
+        const size_t length = pick(most);
+        long_fields += length > 64;
+        const bool quoted = odd && pick(3) == 0;
+        if (quoted) text += '"';
+        for (size_t c = 0; c < length; ++c) text += pick(100) < odd ? "\"\\,;\t #\r\n"[pick(9)] : char('a' + pick(26));
+        if (quoted && pick(20)) text += '"';
+      }
+      text += line_end;
+      if (odd && pick(10) == 0) text += "#";
+    }
+    if (pick(2)) text.resize(text.size() - pick(20));
+    const uint64_t begin = pick(4) ? 0 : pick(200), end = pick(2) ? text.size() : begin + pick(text.size() - begin + 1);
+    const uint64_t row_limit = pick(3) ? UINT64_MAX : pick(12);
+    const Start start = pick(3) ? Start::kRow : Start::kQuoted;
+    const bool eof = end == text.size() && pick(2);
+    CheckBlocks(text, begin, end, start, dialect, pick(3) == 0, eof, row_limit);
+    CountOnly none;
+    faults += Run({text.data(), text.size()}, begin, end, start, dialect, none).fault.problem != Problem::kNone;
+  }
+  CHECK(faults > 5'000 && faults < 50'000 && long_fields > 5'000);  // so that both ways through are tested
+}
+
 std::string Quote(const std::string& field) {
   std::string out = "\"";
   for (char c : field) {
@@ -116,6 +193,7 @@ std::string Quote(const std::string& field) {
 }  // namespace
 
 int main() {
+  BlocksTest();
   // The quirks of csv-cli-bench's messy check.
   CHECK(Parse("a,b\n1,2\n").rows == Expect({{"a", "b"}, {"1", "2"}}));
   CHECK(Parse("a,b\r\n1,2\r\n").rows == Expect({{"a", "b"}, {"1", "2"}}));
