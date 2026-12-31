@@ -488,11 +488,13 @@ SinkExecution StartWrite(const Query& query, std::shared_ptr<WriteFile> file, co
                          ExecutionOptions execution) {
   const auto& schema = QueryAccess::OutputSchema(query);
   CheckOptions(schema, options);
+  // To wake other threads for a few rows takes longer than to write them.
+  const bool few = QueryAccess::HasFewRows(query);
   return QueryAccess::StartSink(query, [file = std::move(file), options](const Schema& schema, std::shared_ptr<QueryBudget> budget, size_t preparations) {
     auto resource = std::make_shared<BudgetResource>(budget);
     const auto limit = budget->state()->limit;
     return std::allocate_shared<Writer>(ResourceAllocator<Writer>(resource), budget, resource, limit, schema, file, options, preparations);
-  }, kMostPreparations, execution, {.profile_name = "CsvWrite"});
+  }, few ? 1 : kMostPreparations, execution, {.profile_name = "CsvWrite", .serial_start = few});
 }
 }  // namespace quixote::detail::csv
 

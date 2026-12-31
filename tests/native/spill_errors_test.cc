@@ -127,7 +127,7 @@ struct Engine {
   explicit Engine(unsigned threads, uint64_t disk = 64 << 20, bool later = false)
       : threads(threads), runtime(Make({.cpu_threads = threads, .io_threads = 1, .memory_limit = 64 << 20, .spill_directory = directory.path / "spill", .max_spill_bytes = disk}, later)), session(runtime, 32 << 20) { session.Execute(kTable); }
   static std::shared_ptr<Runtime> Make(RuntimeOptions options, bool later) {
-    return later ? detail::RuntimeAccess::MakeSpillingLater(options) : MakeTestRuntime(options);
+    return later ? detail::RuntimeAccess::MakeForProgram(options, true) : MakeTestRuntime(options);
   }
   std::vector<std::string> Rows(const Shape& shape) {
     std::vector<std::string> rows;
@@ -258,8 +258,8 @@ void ADirectoryMadeAtTheFirstSpill() {
   const Directory directory;
   std::ofstream(directory.path / "file") << "x";
   const auto spill = [&](const std::filesystem::path& path) {
-    auto runtime = detail::RuntimeAccess::MakeSpillingLater(
-        {.cpu_threads = 2, .io_threads = 1, .memory_limit = 64 << 20, .spill_directory = path});
+    auto runtime = detail::RuntimeAccess::MakeForProgram(
+        {.cpu_threads = 2, .io_threads = 1, .memory_limit = 64 << 20, .spill_directory = path}, true);
     Session session(runtime, 32 << 20);
     session.Execute(kTable);
     CHECK(!std::filesystem::exists(path));

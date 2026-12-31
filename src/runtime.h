@@ -201,9 +201,10 @@ struct RuntimeAccess {
   static std::shared_ptr<Runtime> Make(RuntimeOptions options,
       std::unique_ptr<Executor> (*make_cpu)(std::size_t), std::unique_ptr<Executor> (*make_waiting)() = MakeWaitingThreads,
       std::unique_ptr<Executor> (*make_io)(std::size_t) = MakeThreadPool, bool spill_later = false);
-  // Runtime::Make, but the spill directory is made and checked at the first spill, which reports what fails.
-  static std::shared_ptr<Runtime> MakeSpillingLater(RuntimeOptions options) {
-    return Make(std::move(options), MakeThreadPool, MakeWaitingThreads, MakeThreadPool, true);
+  // Runtime::Make for a program that may run one small query. Its pools start most of their threads when there is work
+  // for them. With `spill_later` the spill directory is made and checked at the first spill, which reports what fails.
+  static std::shared_ptr<Runtime> MakeForProgram(RuntimeOptions options, bool spill_later) {
+    return Make(std::move(options), MakeGrowingThreadPool, MakeWaitingThreads, MakeGrowingThreadPool, spill_later);
   }
   // Cancels the queries that run now and waits for them, but not longer than `wait`. Returns how many
   // tasks are left, at least one for each query. The runtime stays open.

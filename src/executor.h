@@ -24,6 +24,10 @@ class Executor {
   virtual void Close() = 0;
 };
 std::unique_ptr<Executor> MakeThreadPool(std::size_t workers);
+// The same, but it starts with one thread. The next three start one by one, when as many tasks are there at the same time,
+// and all others when five are. For a program that may run one small query: starting 40 threads takes longer than the query. Only a
+// failure to start the first one is thrown. If others cannot be started, the pool works with those it has.
+std::unique_ptr<Executor> MakeGrowingThreadPool(std::size_t workers);
 // For tasks that can wait as long as they like. It has no thread before the first task and as many as run at the same
 // time after that, unless the system gives no more. One without work for `idle_time` ends, by default two seconds. A test
 // can say after how many threads the system gives none.

@@ -24,7 +24,10 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <cerrno>
+#include <fcntl.h>
+#include <linux/magic.h>
 #include <sched.h>
+#include <sys/vfs.h>
 #endif
 #endif
 
@@ -122,12 +125,26 @@ bool HasCsvToken(std::string_view csv, std::string_view needle) {
 }
 
 std::optional<std::string> ReadSmallFile(const std::filesystem::path& path) {
+#ifdef __linux__
+  // Without a stream: a command-line program reads several of these before each query, and a stream sets up its locale.
+  const int file = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (file < 0) return std::nullopt;
+  std::string content;
+  char block[4096];
+  ssize_t got;
+  while ((got = ::read(file, block, sizeof block)) > 0 || (got < 0 && errno == EINTR))
+    if (got > 0) content.append(block, static_cast<std::size_t>(got));
+  ::close(file);
+  if (got < 0) return std::nullopt;
+  return content;
+#else
   std::ifstream input(path);
   if (!input.is_open()) return std::nullopt;
   std::ostringstream buffer;
   buffer << input.rdbuf();
   if (input.bad()) return std::nullopt;
   return buffer.str();
+#endif
 }
 
 std::vector<std::filesystem::path> BuildCgroupChain(const std::filesystem::path& mount_point, std::string_view rel) {
@@ -371,6 +388,8 @@ CgroupMounts ParseProcSelfMountinfo(std::string_view content) {
     const auto newline = content.find('\n');
     auto line = newline == std::string_view::npos ? content : content.substr(0, newline);
     content = newline == std::string_view::npos ? std::string_view{} : content.substr(newline + 1);
+    // Most lines are of other file systems.
+    if (line.find("cgroup") == std::string_view::npos) continue;
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
     std::vector<std::string_view> tokens;
     std::size_t pos = 0;
@@ -547,7 +566,17 @@ RuntimeOptions RuntimeOptions::HostDefaults() {
   }
   detail::CgroupMounts mounts;
   bool have_mountinfo = false;
-  if (auto proc_mountinfo = detail::ReadSmallFile("/proc/self/mountinfo")) {
+  // Usually all controllers are in the second version, mounted at the usual place from its root. Then the group of this
+  // process is there. To list the mounts takes the kernel a quarter of a millisecond, much for a program that runs one
+  // small query.
+  struct statfs system{};
+  std::error_code ignored;
+  if (cgroups.v2 && !cgroups.v1_cpu && !cgroups.v1_memory && cgroups.v2->find("..") == std::string::npos &&
+      ::statfs("/sys/fs/cgroup", &system) == 0 && system.f_type == CGROUP2_SUPER_MAGIC &&
+      std::filesystem::is_directory("/sys/fs/cgroup" + *cgroups.v2, ignored)) {
+    mounts.v2.push_back({"/", "/sys/fs/cgroup"});
+    have_mountinfo = true;
+  } else if (auto proc_mountinfo = detail::ReadSmallFile("/proc/self/mountinfo")) {
     mounts = detail::ParseProcSelfMountinfo(*proc_mountinfo);
     have_mountinfo = true;
   }

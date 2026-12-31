@@ -635,39 +635,43 @@ executable in its scripts, so it starts without Python.
 
 ### Startup
 
-The budget was 1.0 ms above `/usr/bin/true`, and the program misses it. Times
-are medians of 300 runs of `hyperfine -N` on 2026-12-30 on an Apple M4 Pro
-with 14 CPUs, a warm file cache and the wheel's build, with Parquet:
+The budget was 1.0 ms above `/usr/bin/true`, and the program misses it: it takes
+2.1 ms more. Times are medians of 1,600 runs of `hyperfine -N` on 2026-12-31 on
+an i9-14900K with 32 threads, a warm file cache and a build without Parquet:
 
 | Command | Before | After |
 |---|---|---|
-| `/usr/bin/true` | 0.68 ms | 0.69 ms |
-| `quixote --version` | 1.69 ms | 1.64 ms |
-| `quixote --threads 1 -c "SELECT 1"` | 2.23 ms | 1.91 ms |
-| `quixote -c "SELECT 1"` | 2.85 ms | 2.40 ms |
+| `/usr/bin/true` | 0.83 ms | 0.83 ms |
+| `quixote --version` | 1.35 ms | 1.36 ms |
+| `quixote -c "SELECT 1"` | 5.07 ms | 2.89 ms |
 
-Loading is most of it. dyld binds each imported symbol at load, lazy binding
-or not, at about 1.1 µs a symbol: an empty program with the same 313 imports
-from libc++ and libSystem takes 1.33 ms. The size of the executable, its
-rebases, its exports, its debug symbols and the static initializers of Thrift
-and of the Parquet dictionary writer cost nothing measurable. Without Parquet,
-`--version` takes 1.39 ms; why Parquet adds 0.25 ms with only 17 more imports
-is not known.
+Loading the program is 0.5 ms of what is left. The rest is spread over finding
+the limits of the host, starting threads, planning, and the steps of the query,
+which go from one thread to another.
 
-Two changes took what was measured to cost:
+What was measured to cost, and does not any more:
 
+- The pools of the program start with one thread. The next three start one by
+  one, when as many tasks are there at the same time, and all others when five
+  are (`MakeGrowingThreadPool`). Before, 41 threads started for each query. The
+  runtimes of the library keep the pool that starts all threads at once, and that
+  reports it when the system does not give them.
+- A query that is certain to have few rows has one context that formats, and the
+  rows are made before the others begin. Else a query of one row had work for ten
+  contexts and woke that many threads.
+- Linux takes 0.24 ms to list the mounts of a process. If the control groups are
+  only of the second version and at their usual place, they are not listed. Files
+  of the kernel are read without a stream.
+- For the main thread, glibc reads the list of all mappings to find its stack.
+  The program finds it from what the kernel put at its top, unless the stack may
+  grow beyond 64 MiB.
 - The spill directory is made and checked at the first spill
-  (`RuntimeAccess::MakeSpillingLater`), not at the start: 0.17 ms. A query that
-  does not spill also runs where it cannot be made; one that spills fails with
-  the reason. A directory given with `--spill-dir` is checked at the start.
+  (`RuntimeAccess::MakeForProgram`), not at the start. A query that does not
+  spill also runs where it cannot be made; one that spills fails with the
+  reason. A directory given with `--spill-dir` is checked at the start.
 - The program exits with `_exit` once its output is flushed and its spill
   directory removed, without destroying the runtime, whose threads would only
-  be joined: 0.1 to 0.2 ms.
-
-What is left with 14 threads is the pool: starting its workers takes about
-0.13 ms, and running the first query across them about 0.14 ms more than on
-one. Starting workers at the first task is a change to the shared pool, to be
-measured on TPC-H and ClickBench in its own pull request.
+  be joined.
 
 ## What is left out
 

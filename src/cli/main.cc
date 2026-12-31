@@ -478,7 +478,7 @@ int Run(int argc, char** argv) {
       }
     }
     // A directory that is given is checked now, as by any runtime.
-    auto runtime = args.spill_dir ? Runtime::Make(options) : detail::RuntimeAccess::MakeSpillingLater(options);
+    auto runtime = detail::RuntimeAccess::MakeForProgram(options, !args.spill_dir);
     Session session(runtime, RuntimeOptions::DefaultQueryMemoryLimit(options.memory_limit));
     EnableCsvSql(session);
 #ifdef QUIXOTE_CLI_PARQUET

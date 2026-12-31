@@ -21,6 +21,8 @@ struct SinkOverlap {
   std::function<uint64_t(const SinkProducerBound&, size_t, uint64_t)> working_bytes;
   const char* profile_name = "Write";
   const char* profile_detail = "";
+  // The one context that makes the rows goes first, and the others begin when it wakes them.
+  bool serial_start = false;
 };
 using SinkFactory = std::function<std::shared_ptr<QuerySink>(const Schema&, std::shared_ptr<QueryBudget>, std::size_t preparations)>;
 

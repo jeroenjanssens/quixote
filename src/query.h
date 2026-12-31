@@ -107,6 +107,8 @@ struct QueryAccess {
   // False if a look at the rows would have to tell.
   static bool HasNoNulls(const Query&, std::string_view column);
   static const struct QueryData& Data(const Query&);
+  // Whether it is certain that no step of the query has more than a few rows, nor much text, so that one thread is enough.
+  static bool HasFewRows(const Query&);
   static SinkExecution StartSink(const Query&, SinkFactory, std::size_t preparations, ExecutionOptions = {},
                                  SinkOverlap overlap = {});
 };

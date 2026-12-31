@@ -1070,6 +1070,12 @@ void QueryAccess::End(ResultStream& stream) {
 const Schema& QueryAccess::OutputSchema(const Query& query) { return query.data_->plan->schema; }
 const QueryData& QueryAccess::Data(const Query& query) { return *query.data_; }
 
+bool QueryAccess::HasFewRows(const Query& query) {
+  constexpr uint64_t kFew = 4096;  // what one thread takes at a time
+  if (RowsPerContext() != kRowsPerContext) return false;  // Tests want contexts that race.
+  const auto limits = RowLimits(1).Of(*query.data_->input, *query.data_->plan);
+  return limits && limits->most <= kFew && !limits->texts;
+}
 SinkExecution QueryAccess::StartSink(const Query& query, SinkFactory factory, std::size_t preparations, ExecutionOptions options,
                                      SinkOverlap overlap) {
   const auto& data = *query.data_;
@@ -1148,7 +1154,8 @@ SinkExecution QueryAccess::StartSink(const Query& query, SinkFactory factory, st
         if (!sink) throw EngineError(ErrorCode::Internal, "missing query sink");
         ProfileScope activity(writer);
         return index < producers + preparations ? sink->Prepare(state, *output, index - producers) : sink->Write(state, index);
-      }, options.memory_limit, std::move(cancel), producers + preparations + 1, {}, false, execution->profiler,
+      }, options.memory_limit, std::move(cancel), producers + preparations + 1, {}, overlap.serial_start && producers == 1,
+      execution->profiler,
       counts.usual);
   return SinkExecution(std::move(execution));
 }

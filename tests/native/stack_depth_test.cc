@@ -717,6 +717,36 @@ void StackLeftTest() {
   CHECK(detail::DepthLimit(10) == 10 && detail::DepthLimit(1'000'000) < 1'000);
 }
 
+#ifdef __GLIBC__
+// The main thread finds its stack without glibc, which reads a list of all mappings for it. Both have to say the same, and
+// after that the same in a thread and in a forked child of a thread, whose stack is not the main one.
+void StackOfTheMainThreadTest() {
+  const auto by_glibc = [] {
+    pthread_attr_t attributes;
+    void* low = nullptr;
+    size_t size = 0;
+    CHECK(pthread_getattr_np(pthread_self(), &attributes) == 0 && pthread_attr_getstack(&attributes, &low, &size) == 0);
+    pthread_attr_destroy(&attributes);
+    return static_cast<size_t>(static_cast<const char*>(__builtin_frame_address(0)) - static_cast<const char*>(low));
+  };
+  const auto agree = [&] {
+    const auto here = detail::StackLeft(), there = by_glibc();
+    // The frames differ a little, and glibc leaves out what a page adds to the limit.
+    const auto apart = here < there ? there - here : here - there;
+    if (apart > 16384) std::fprintf(stderr, "%zu bytes of stack left, %zu by glibc\n", here, there);
+    return apart <= 16384;
+  };
+  CHECK(agree());
+  OnSmallStack([&] {
+    const auto child = fork();
+    if (!child) _exit(agree() ? 0 : 1);
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(agree());
+  });
+}
+#endif
+
 // Threads have stacks of different sizes, and a new one can lie where another one was. None may use the limit of the
 // other. So many levels need twice the small stack.
 void StackOfEachThreadTest() {
@@ -747,6 +777,9 @@ void StackOfEachThreadTest() {
 
 int main() {
   detail::RowsWorthFiltering() = 1;  // Else the pass leaves small tables alone.
+#ifdef __GLIBC__
+  StackOfTheMainThreadTest();
+#endif
   OnSmallStack(StackLeftTest);
   OnSmallStack(StackOfEachThreadTest, 4 * kSmallStack);
   OnSmallStack(DestroyStatementTest, 4 * kSmallStack * 4);
