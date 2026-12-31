@@ -176,7 +176,22 @@ def test_mistakes_are_data_for_a_program_that_repairs_them(session):
     assert session.check_sancho(PROGRAM, tables=tables) == []
     # Columns count characters, and not bytes.
     assert session.check_sancho('input trades\n  sym : text\n\ntable result: each group of trades by sym\n  above = max("é" + 1.0)\n') == [
-        {"kind": "invalid", "line": 5, "column": 19, "end_line": 5, "end_column": 20, "message": "`+` is for numbers, and one side is text", "hint": "texts are joined by `concat(a, b)`"}]
+        {"kind": "invalid", "line": 5, "column": 19, "end_line": 5, "end_column": 20, "message": "`+` is for numbers, and one side is text", "hint": "texts are joined by `concat(a, b)`",
+         "uses": []}]
+    inside = "function f(x) = x + 1\nfunction g(x) = 2 * f(x)\n\ninput t\n  sym : text\n\ntable r: each row of t\n  v = g(sym)\n"
+    mistake, = session.check_sancho(inside)
+    assert (mistake["line"], mistake["column"]) == (1, 19)
+    assert mistake["uses"] == [{"function": "f", "line": 2, "column": 21, "end_line": 2, "end_column": 22},
+                               {"function": "g", "line": 8, "column": 7, "end_line": 8, "end_column": 8}]
+    defined = "input t\n  sym : text\n  x : float\n  define y = concat(sym, x)\n\ntable r: each row of t\n  v = y\n"
+    mistake, = session.check_sancho(defined)  # It is found where it stands, also without a use.
+    assert (mistake["line"], mistake["column"], mistake["uses"]) == (4, 26, [])
+    ahead = "input t\n  series sym : text\n  time ts : instant\n  x : float\n  define y = last(t of sym through ts + 1 h).x\n\ntable r: each row of t\n  v = y\n"
+    mistake, = session.check_sancho(ahead)
+    assert (mistake["line"], mistake["uses"]) == (5, [{"function": "y", "line": 8, "column": 7, "end_line": 8, "end_column": 8}])
+    made = "input t\n  sym : text\n\ntable f(T, v): each row of T\n  y = v + 1\n\ntable r = f(t, sym)\n"
+    mistake, = session.check_sancho(made)
+    assert (mistake["line"], mistake["uses"]) == (5, [{"function": "f", "line": 7, "column": 11, "end_line": 7, "end_column": 12}])
     mistake, = session.check_sancho(PROGRAM.replace("count()", "median(above)"), tables=tables)
     assert (mistake["kind"], mistake["message"]) == ("not_supported", "the function `median` is not supported yet")
     mistake, = session.check_sancho(PROGRAM, tables=tables | {"trades": TRADES.set_column(2, "price", pa.array(["x", "y", "z"]))})
@@ -189,6 +204,13 @@ def test_mistakes_are_data_for_a_program_that_repairs_them(session):
     session.close()
     with pytest.raises(ValueError, match="session is closed"):
         session.check_sancho(PROGRAM)
+
+
+def test_functions_over_rows_around_a_time_do_not_pair_all_rows(session):
+    program = "input t\n  series s : text\n  time ts : instant\n  x : float\n\ntable r: each row of t\n  let near = t of s from ts - 1 h through ts\n  y = {}\n"
+    session.execute("CREATE TABLE t AS SELECT 'a' AS s, TIMESTAMPTZ '2026-01-05 14:30:00+00' AS ts, 1.0::DOUBLE AS x")
+    for value in ("max(near.x)", "arg_max(near.x, near.ts)", "arg_min(near.ts, near.x * 2 where near.x > 0)"):
+        assert "window join" in session.sancho(program.format(value)).explain(), value
 
 
 def test_a_value_that_fails_says_where_in_the_program(session):

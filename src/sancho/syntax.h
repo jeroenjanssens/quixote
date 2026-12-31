@@ -1,24 +1,55 @@
 // SPDX-License-Identifier: MIT
 // The text of a Sancho program as a tree.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "quixote/error.h"
 #include "quixote/runtime.h"
+#include "stack_guard.h"
 
 namespace quixote::sancho {
 // Counted from 1, the column in characters. `length` of them, on one line, are what a message is about.
 struct Place {
   std::size_t line = 1, column = 1, length = 0;
+  // Functions, definitions and measures are written out where they are used. This says at which use, as its number among the Uses, or 0.
+  std::uint32_t use = 0;
 };
+
+// A use of a function, or of a definition or a measure of a table. Number 0 is none. A place in the body may have its own use already,
+// by a function that is written out there. That is `inside`, so each function around it adds one use, however many there are inside.
+struct Use {
+  std::shared_ptr<const std::string> function;
+  Place place;
+  std::uint32_t inside = 0;
+};
+using Uses = std::vector<Use>;
+
+// While this lives, messages of this thread about a place find its uses here.
+class UsesScope {
+ public:
+  explicit UsesScope(const Uses& uses);
+  ~UsesScope();
+  UsesScope(const UsesScope&) = delete;
+  UsesScope& operator=(const UsesScope&) = delete;
+
+ private:
+  const Uses* const previous_;
+};
+// Where the function is used that `use` belongs to, and so on, from the inside to a table.
+std::vector<SanchoMistake::Use> UsesOf(const Uses& uses, std::uint32_t use);
+// For a message, such as "\n    in `vwap`, used in line 6, column 11". Nothing for no uses.
+std::string InFunctions(const std::vector<SanchoMistake::Use>& uses);
 
 // What Refuse() throws.
 class Mistake final : public EngineError {
@@ -41,7 +72,9 @@ std::string Message(Place place, const std::string& message, const std::string& 
 using Places = std::map<std::string, std::size_t, std::less<>>;
 
 struct Node;
-using NodePtr = std::unique_ptr<Node>;
+// Each node has one owner. It is no unique_ptr, because that would free a deep tree by one call for each level. An error at the end of the stack
+// frees the program there on Windows.
+using NodePtr = detail::TreePtr<Node>;
 
 // One way to read an `otherwise` that lacks brackets. It makes sense if one of `parts` can be missing.
 struct Reading {
@@ -68,7 +101,12 @@ struct Node {
     Date,        // `text` is the number of days since 1970.
     Instant,     // `text` is the number of nanoseconds since 1970.
     TimeOfDay,   // `text` is the number of nanoseconds since midnight.
-    Name,        // `text`
+    Name,        // `text`. What it means depends on where it stands, and only Sight::Of() and what comes before it there decide that.
+    Table,       // `text` is a table, in front of a dot, and nothing else that has this name. A parameter stands for it.
+    Source,      // The same for the table that the text is about, so this is its current row: `T` in `each row of T`, or in a definition the table that has it.
+    Constant,    // `text` is a value for the whole program, also where a column has the same name.
+    Parameter,   // `text`, only in the body of a function
+    Field,       // `text` is a column of the rows that a definition is about: those of the table that has it, or that the table here goes along.
     Column,      // `text` of parts[0], which is a row or the name of a table.
     Minus,       // of parts[0]
     Arithmetic,  // `text` is the operator between parts[0] and parts[1].
@@ -98,7 +136,9 @@ struct Node {
   std::string_view lower_word = {}, upper_word = {};  // Of Between. Static.
   std::unique_ptr<Along> along = {};  // Of a Call, or null.
   NodePtr condition = {};             // Of a Call or Rows: what stands behind `where`.
+  NodePtr over = {};                  // Of a Call in a measure: the name of the rows that it goes over, if it is used for those of another table.
   std::string alias = {};             // Of Rows: the name of one of them in the condition, or empty.
+  bool accepted = false;               // Of an Otherwise in a definition. It was checked where it stands, and can be of no use where that is used.
   std::vector<Reading> readings = {};  // Of an Otherwise that could be read in several ways, as text for a message.
   // The levels below this one. The parser has a limit, so whoever walks a tree can call itself.
   std::size_t depth = 1;
@@ -131,6 +171,14 @@ struct ColumnRole {
   Place place;
 };
 
+// Such as `define paid = price * size`, or `measure volume = sum(size)`: a name that a table hands on and that is none of its columns.
+struct Definition {
+  std::string name;
+  Place place;
+  bool measure;  // Whether it is a value of many rows.
+  NodePtr body;
+};
+
 struct Input {
   std::string name;
   Place place;
@@ -138,6 +186,7 @@ struct Input {
   Places places = {};  // Of the columns.
   NodePtr known = {};  // When a row is known, such as `ts + 2 h`.
   std::vector<ColumnRole> roles = {};  // As they stand in the program. The order of a key is the order in a lookup.
+  std::vector<Definition> definitions = {};
 };
 
 struct Line {
@@ -161,6 +210,7 @@ struct GroupKey {
   NodePtr value = {};  // Null for a column of the source.
 };
 
+struct Pattern;
 struct Table {
   enum class Kind : uint8_t { Rows, Groups, OneGroup };
   std::string name;
@@ -172,6 +222,34 @@ struct Table {
   NodePtr where = {};  // At the end of the header.
   bool hindsight = false;
   std::vector<Line> lines = {};
+  std::vector<Definition> definitions = {};
+  // Of `table minutes = bars(trades, 1 min)`: what is made, and what each of its parameters gets, or null for a default. Such a table has
+  // nothing else until it is written out. Then `use` is the number of this use among the Uses, which all places in its text have.
+  std::shared_ptr<const Pattern> pattern = {};
+  Place pattern_place = {};
+  std::vector<NodePtr> given = {};
+  std::uint32_t use = 0;
+};
+
+// A table with parameters, such as `table bars(T, width, value = price): each group of T by sym, start = floor(ts, width)`.
+struct Pattern {
+  struct Parameter {
+    std::string name;
+    Place place;
+    NodePtr value = {};  // Its default, or null.
+    bool table = false;  // Whether it stands for a table, and else for a value.
+  };
+  std::string name;
+  Place place;
+  std::vector<Parameter> parameters;
+  Table body;
+  // What stood above it. The body knows no other tables and values of the program.
+  std::set<std::string, std::less<>> tables, constants;
+  std::set<std::string, std::less<>> columns = {};  // Its columns and definitions that whoever reads the body sees in it.
+  const Parameter* Find(std::string_view parameter) const {
+    const auto at = std::ranges::find(parameters, parameter, &Parameter::name);
+    return at == parameters.end() ? nullptr : &*at;
+  }
 };
 
 // A name for a value in the whole program below it: a `let` in the first column, or a parameter, which has a type.
@@ -188,5 +266,51 @@ struct Program {
   std::vector<Table> tables;
 };
 
-Program Parse(std::string_view text);
+// `uses` gets the uses of functions.
+Program Parse(std::string_view text, Uses& uses);
+
+// Writes a body out where it is used: a copy, in which `at` gives what stands for each Parameter or Field.
+class WrittenOut {
+ public:
+  using At = std::function<NodePtr(const Node&, WrittenOut&)>;
+  // `accepted` says that the body has been checked where it stands. `tables` has the names of tables that stand for others in it, or is null. Only what is
+  // a table for sure gets another name: a Table, a Source, Rows or a ByKey.
+  using Names = std::map<std::string, std::string, std::less<>>;
+  WrittenOut(Uses& uses, Use use, std::size_t most_levels, bool accepted, At at, const Names* tables = nullptr);
+  // For the aggregates over the rows that the body is about: one more condition, and the name of these rows. Both can be null.
+  NodePtr Body(const Node& body, const Node* also = nullptr, const Node* over = nullptr);
+  // A copy of what the caller has written. That keeps its place.
+  NodePtr Given(const Node& node);
+  // A place in the body, as one of this use.
+  Place Moved(Place place);
+  // The number of this use.
+  std::uint32_t use() const { return use_; }
+
+ private:
+  NodePtr Copy(const Node& node, bool given);
+
+  Uses& uses_;
+  const std::uint32_t use_;
+  const std::size_t most_levels_;
+  const bool accepted_;
+  const At at_;
+  const Names* const tables_;
+  const Node *also_ = nullptr, *over_ = nullptr;
+  std::size_t written_ = 0;
+  std::unordered_map<std::uint32_t, std::uint32_t> moved_;
+  std::unordered_map<const Node*, const Node*> copies_;
+};
+// The names of the tables that its parameters stand for. An argument that is null has its default.
+WrittenOut::Names TablesOf(const Pattern& pattern, const std::vector<NodePtr>& arguments);
+// The table that a use of a Pattern makes. `arguments` has one for each parameter. For a value its names have been settled.
+Table WriteTable(const Table& use, const std::vector<NodePtr>& arguments, Uses& uses);
+// How deep a tree can be on this thread.
+std::size_t MostLevels();
+// Sets the levels below a node whose parts are in place. Refuses it if there are more than so many.
+NodePtr WithDepth(Node node, std::size_t most_levels);
+// Ends the check with an internal error if a name in this body, of `name`, has not got its one meaning. It would get another one where the
+// body is used, and the program would give wrong numbers. Only the name of a row in a condition stays, in front of a dot.
+void NeedSettled(const Node& body, const std::string& name);
+// Whether this is a function of many rows, such as `max(price - last(quotes of sym through ts).bid)`, that goes over those of the table itself.
+bool OverItsRows(const Node& node);
 }  // namespace quixote::sancho

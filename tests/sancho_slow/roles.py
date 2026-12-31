@@ -46,6 +46,7 @@ class Shape:
     first: int | None = None
     counted: bool = True  # Whether `first` could be read.
     for_each: list[str] = field(default_factory=list)
+    definitions: dict[str, list[str]] = field(default_factory=dict)  # The bodies, in which nothing else that has a name is left but columns.
 
 
 def split(tokens: list[str], sign: str = ",") -> list[list[str]]:
@@ -64,6 +65,11 @@ def without_brackets(tokens: list[str]) -> list[str]:
     while tokens[:1] == ["("] and tokens[-1] == ")" and all(sum((t == "(") - (t == ")") for t in tokens[:n]) > 0 for n in range(1, len(tokens))):
         tokens = tokens[1:-1]
     return tokens
+
+
+def is_definition(line: list[str]) -> bool:
+    """Whether this is `define a = b` or `measure a = b`, and not a column with such a name."""
+    return line[0] in ("define", "measure") and line[1] not in ("=", ":")
 
 
 def in_lines(program: str) -> list[tuple[bool, list[str]]]:
@@ -108,6 +114,8 @@ class Reader:
     def __init__(self, program: str, moments: dict[str, list[str]]):
         self.moments = moments
         self.values: dict[str, list[str]] = {}  # Of the whole program.
+        self.functions: dict[str, tuple[list[str], list[str]]] = {}  # The parameters and the body, in which no other function and no value of the program is left.
+        self.patterns: dict[str, tuple[dict[str, list[str] | None], list[str], list[list[str]]]] = {}  # The parameters of a table with their defaults, its header and its lines.
         self.shapes: dict[str, list[Shape]] = {}  # For each name the table, and one more behind it if `keep only` picks from it.
         declared: list[list[list[str]]] = []
         for belongs, tokens in in_lines(program):
@@ -118,19 +126,75 @@ class Reader:
         for (head, *lines) in declared:
             if head[0] in ("let", "parameter"):
                 self.values[head[1]] = head[head.index("=") + 1:] if "=" in head else []
+            elif head[0] == "function":
+                end = head.index(")")
+                parameters = [names[0] for names in split(head[3:end])]
+                self.functions[head[1]] = parameters, self.plain(head[end + 2:], Shape("", "", columns=parameters))
             elif head[0] == "input":
-                self.shapes[head[1]] = [self.input(head[1], lines)]
+                self.shapes[head[1]] = [self.input(head[1], [line for line in lines if not is_definition(line)])]
+                self.define(self.shapes[head[1]][-1], lines)
             else:
-                self.table(head[2:] if head[0] == "hindsight" else head[1:], lines)
+                self.table_or_pattern(head[2:] if head[0] == "hindsight" else head[1:], lines)
+
+    def table_or_pattern(self, head: list[str], lines: list[list[str]]) -> None:
+        """`table bars(T, width): …` is kept, and `table minutes = bars(trades, 1 min)` is the same with what is given in the places of the parameters."""
+        name, sign, *rest = head
+        if sign == ":":
+            self.table(head, lines)
+        elif sign == "(":
+            end = next(n for n in range(2, len(head) + 1) if head[1:n].count("(") == head[1:n].count(")"))
+            parameters = {part[0]: part[2:] or None for part in split(head[2:end - 1])}
+            self.patterns[name] = parameters, head[end:], lines
+        else:
+            parameters, header, lines = self.patterns[rest[0]]
+            given, parts = dict(parameters), split(rest[2:-1])
+            for parameter, part in zip(parameters, parts):
+                if part[1:2] != [":"]:
+                    given[parameter] = part
+            given |= {part[0]: part[2:] for part in parts if part[1:2] == [":"]}
+            # In its definitions the table can look into itself, by the name that it has there. All else that has this name is something of its own.
+            itself = {rest[0]: [name]}
+            written = [[word for at, token in enumerate(line) for word in self.argument(itself if is_definition(line) and token == rest[0] and line[at + 1:at + 2] in (["."], ["of"], ["as"], ["["]) else given, line, at, token)]
+                       for line in (header, *lines)]
+            self.table([name, *written[0]], written[1:])
+
+    def define(self, made: Shape, lines: list[list[str]]) -> None:
+        for line in filter(is_definition, lines):
+            made.definitions[line[1]] = self.plain(line[3:], made)
 
     def plain(self, tokens: list[str], source: Shape | None) -> list[str]:
-        """An expression with the values of the program put in for their names. A column of the source hides them."""
-        out = []
-        for at, token in enumerate(tokens):
-            unit = at > 0 and tokens[at - 1][0].isdigit() and (token in UNITS or token.rstrip("s") in MOST_DAYS)
-            named = token in self.values and not unit and not (source and token in source.columns) and tokens[at - 1:at] != ["."] and tokens[at + 1:at + 2] not in (["("], ["."])
+        """An expression with the values and the functions of the program and the definitions of the source put in for their names. A column of the
+        source hides a value."""
+        out, at = [], 0
+        while at < len(tokens):
+            token, called = tokens[at], tokens[at + 1:at + 2] == ["("]
+            if called and token in self.functions:
+                end = next(n for n in range(at + 2, len(tokens) + 1) if tokens[at + 1:n].count("(") == tokens[at + 1:n].count(")"))
+                parameters, body = self.functions[token]
+                given = dict(zip(parameters, (self.plain(part, source) for part in split(tokens[at + 2:end - 1])), strict=True))
+                out += ["(", *(word for n, part in enumerate(body) for word in self.argument(given, body, n, part)), ")"]
+                at = end
+                continue
+            if source and token in source.definitions and self.names(tokens, at) and tokens[at + 1:at + 2] != ["."]:
+                out += ["(", *source.definitions[token], ")"]
+                at += 1
+                continue
+            named = token in self.values and self.names(tokens, at) and not (source and token in source.columns) and tokens[at + 1:at + 2] != ["."]
             out += ["(", *self.plain(self.values[token], None), ")"] if named else [token]
+            at += 1
         return without_brackets(out)
+
+    @staticmethod
+    def names(tokens: list[str], at: int) -> bool:
+        """Whether a word stands for a value, and is no unit, no column behind a point and no function."""
+        unit = at > 0 and tokens[at - 1][0].isdigit() and (tokens[at] in UNITS or tokens[at].rstrip("s") in MOST_DAYS)
+        return not unit and tokens[at - 1:at] != ["."] and tokens[at + 1:at + 2] != ["("]
+
+    def argument(self, given: dict[str, list[str]], body: list[str], at: int, word: str) -> list[str]:
+        """What stands for one word of a body where the function is used."""
+        if word not in given or not self.names(body, at):
+            return [word]
+        return given[word] if len(given[word]) == 1 else ["(", *given[word], ")"]
 
     def number(self, tokens: list[str], source: Shape) -> int | None:
         """A whole number, which can have a name or be calculated from others. Nothing if it is written in another way."""
@@ -186,7 +250,13 @@ class Reader:
             depths = [sum((t in "([") - (t in ")]") for t in by[:at]) for at in range(len(by))]
             end = next((at for at, token in enumerate(by) if token == "where" and not depths[at]), len(by))
             self.group_keys(made, source, split(by[:end]))
-        only = self.lines(made, source, lines)
+        calculated = [line for line in lines if not is_definition(line)]
+        only = self.lines(made, source, calculated)
+        if kind == "rows" and any(line[:2] == ["keep", "all"] and line[2:3] != ["="] for line in calculated):  # Those of the source whose columns are all still there, with the same values.
+            new = {line[line[0] == "hindsight"] for line in calculated if line[1 + (line[0] == "hindsight")] == "="}
+            made.definitions = {word: body for word, body in source.definitions.items() if all(token in made.columns and token not in new for token in body if token in source.columns)}
+        if not only:
+            self.define(made, lines)
         self.shapes[name] = [made]
         if only:
             stays = {column for column in made.columns if column in only}
@@ -195,6 +265,8 @@ class Reader:
                 picked.keys = []
             if not stays.issuperset([*made.series, *([made.time] if made.time else []), *made.ties]):
                 picked = replace(picked, series=[], time=None, zone=None, clock=False, delay=0, ties=[])
+            picked.definitions = {word: body for word, body in made.definitions.items() if all(token in only for token in body if token in made.columns)}
+            self.define(picked, lines)
             self.shapes[name].append(picked)
 
     @staticmethod

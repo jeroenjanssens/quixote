@@ -10,6 +10,7 @@
 #include "quantile.h"
 #include "range_selection.h"
 #include "scan_predicate.h"
+#include "string_ops_view.h"
 #include <array>
 #include <numeric>
 
@@ -72,14 +73,70 @@ std::optional<size_t> SelectCompound(const BoundExpr& expr, std::span<const Colu
 uint64_t Narrow(KernelScratch& scratch, const BoundExpr& predicate, std::span<const Column> input,
                 uint64_t begin, uint64_t count, uint32_t* rows, uint64_t active, bool all) {
   CheckStack();
-  if (predicate.op == Op::Equal || predicate.op == Op::NotEqual) {
-    auto* field = predicate.left.get();
-    auto* literal = predicate.right.get();
-    if (field->op == Op::Literal) std::swap(field, literal);
+  if (const auto test = TextComparison::Bind(predicate)) {
+    const auto& column = input[test->column];
+    if (Dictionary(column)) {
+      if (test->literal.empty() && column.children->dictionary_identity &&
+          column.children->dictionary_identity->offsets_valid.load(std::memory_order_acquire)) {
+        const uint64_t cached = column.children->dictionary_identity->empty_info.load(std::memory_order_acquire);
+        if (cached || active >= column.children->length) {
+          const auto [empty_count, empty_code] = DictionaryEmptyInfo(*column.children);
+          if (empty_count <= 1) {
+            const bool want_empty = predicate.op == Op::Equal;
+            const auto* validity = column.validity.size()
+                ? reinterpret_cast<const uint8_t*>(column.validity.data()) : nullptr;
+            const auto base = column.offset + begin;
+            if (empty_count == 0) {
+              if (want_empty) return 0;
+              if (!validity) {
+                if (all) std::iota(rows, rows + active, uint32_t{0});
+                return active;
+              }
+              uint64_t selected = 0;
+              for (uint64_t j = 0; j < active; ++j) {
+                const auto row = all ? static_cast<uint32_t>(j) : rows[j];
+                const bool keep = bits::GetBit(validity, base + row);
+                rows[selected] = row;
+                selected += keep;
+              }
+              return selected;
+            }
+            const auto* numbers = column.values.data() + base * sizeof(uint32_t);
+            uint64_t selected = 0;
+            if (!validity) {
+              for (uint64_t j = 0; j < active; ++j) {
+                const auto row = all ? static_cast<uint32_t>(j) : rows[j];
+                uint32_t code;
+                std::memcpy(&code, numbers + row * sizeof(uint32_t), sizeof(uint32_t));
+                rows[selected] = row;
+                selected += (code == empty_code) == want_empty;
+              }
+            } else {
+              for (uint64_t j = 0; j < active; ++j) {
+                const auto row = all ? static_cast<uint32_t>(j) : rows[j];
+                if (!bits::GetBit(validity, base + row)) continue;
+                uint32_t code;
+                std::memcpy(&code, numbers + row * sizeof(uint32_t), sizeof(uint32_t));
+                rows[selected] = row;
+                selected += (code == empty_code) == want_empty;
+              }
+            }
+            return selected;
+          }
+        }
+      }
+      const StringColumnView texts(column);
+      uint64_t selected = 0;
+      for (uint64_t j = 0; j < active; ++j) {
+        const auto row = all ? static_cast<uint32_t>(j) : rows[j];
+        const auto text = texts.Get(begin + row);
+        rows[selected] = row;
+        selected += text && ((*text == test->literal) == (predicate.op == Op::Equal));
+      }
+      return selected;
+    }
     // Equality with an empty string needs only the two offsets and validity.
-    if (field->op == Op::Column && field->type.has_byte_offsets() &&
-        literal->op == Op::Literal && literal->text.empty()) {
-      const auto& column = input[field->column];
+    if (test->literal.empty()) {
       const auto* offsets = column.offsets.data();
       const auto* validity = column.validity.size() ?
           reinterpret_cast<const uint8_t*>(column.validity.data()) : nullptr;

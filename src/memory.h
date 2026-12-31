@@ -146,6 +146,15 @@ struct BudgetState {
   std::atomic<uint64_t> reservation;
   // Odd while a thread changes `announced` and the sum of the ledger, and higher after each change.
   std::atomic<uint32_t> announcements{0};
+  // What the rows take that sorts have. See SortClaims.
+  std::atomic<uint64_t> in_sorts{0};
+  // What sorts will still ask for to order their rows, and joins for the index of their build side. Who looks for free memory
+  // leaves this out.
+  std::atomic<uint64_t> will_need{0};
+  // How many sorts have runs on disk that they still have to read.
+  std::atomic<uint64_t> sorts_on_disk{0};
+  // Whether any stage has written to disk.
+  std::atomic<bool> on_disk{false};
   // In the list of the ledger. A closed query leaves it when it has given all its working memory back, so that results
   // that somebody keeps do not make the list long.
   std::atomic<bool> registered{true};
@@ -225,11 +234,15 @@ class BudgetResource : public std::pmr::memory_resource {
       std::shared_ptr<std::pmr::memory_resource> upstream = NewDeleteResource());
   uint64_t Export();  // as for a Buffer
   bool SameBudget(const BudgetResource& other) const noexcept { return state_ == other.state_; }
+  // Memory that the query can do without: null if it is not free. Unlike allocate(), this neither throws nor asks anybody
+  // to give memory back, so AddSpare's `give_back` can wait for the caller. deallocate() frees it.
+  void* TryAllocate(std::size_t bytes, std::size_t alignment);
   // What is allocated through this resource right now.
   uint64_t live() const noexcept { return live_bytes_.load(std::memory_order_relaxed); }
   const std::shared_ptr<MemoryLedger>& ledger() const noexcept { return state_->ledger; }
  private:
   void* do_allocate(std::size_t bytes, std::size_t alignment) override;
+  void* Take(std::size_t bytes, std::size_t alignment, bool optional);
   void do_deallocate(void* ptr, std::size_t bytes, std::size_t alignment) override;
   bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
   friend class Buffer;

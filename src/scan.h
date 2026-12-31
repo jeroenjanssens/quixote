@@ -135,6 +135,15 @@ class ScanState {
   // Additional charged storage after Open, including growth and lease overlap.
   // cap means no certificate. Consumers must not retain the input batches.
   virtual uint64_t ReductionWorkingBytes(uint64_t cap) const { return cap; }
+  // For an in-memory scan whose output slots each share a single validated
+  // dictionary across all batches, returns that dictionary per output slot (or
+  // nullptr for slots that do not). May open the scan; call without locks held.
+  virtual std::vector<std::shared_ptr<const NestedColumns>> SharedOutputDictionaries() { return {}; }
+  // Conservative lower-bound estimate of rows passing `filter_plan.predicates`
+  // from a small sample of an in-memory scan, or nullopt if unsure. Call
+  // without locks held after SharedOutputDictionaries().
+  virtual std::optional<uint64_t> EstimatePassingRows(const BoundPlan& /*filter_plan*/,
+                                                      KernelScratch& /*scratch*/) { return {}; }
 #if defined(__APPLE__)
   // Called before publication only when the complete reduction bound fits.
   virtual void EnableAdaptiveIO() {}
@@ -259,7 +268,8 @@ class ScanPlan {
   virtual bool HidesRows() const { return false; }
   // How many row groups of files that the application reads can have a row for `predicates`, but at most `most`.
   virtual size_t HostGroups(std::span<const std::shared_ptr<const BoundExpr>> /*predicates*/, size_t /*most*/) const { return 0; }
-  // Total row count from metadata when known without reading data.
+  // Total row count from metadata when known without reading data. It is exact, or an error follows if there are more rows:
+  // that a sum fits is proven with it, see distinct_steps.cc. What an application says of its table is no such number.
   virtual std::optional<uint64_t> EstimatedRows() const { return {}; }
   // The most that one context holds of its input while it reads these columns,
   // other than the text it decodes. Nothing if the scan cannot tell.

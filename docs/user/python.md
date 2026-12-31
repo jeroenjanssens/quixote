@@ -61,8 +61,10 @@ See [Profile a query](profiling.md) for operator timings, memory use and executi
   frame or a batch can run any number of times. One over a stream or a reader, such
   as a PyArrow `RecordBatchReader`, runs once, because the rows are gone after that;
   `register()` keeps them. Call `.collect()` before passing a `polars.LazyFrame`.
-  A pandas `DataFrame` works too, if PyArrow is there. Do not change it in place while you
-  use a query over it or its result, because they can share its numbers.
+  A pandas `DataFrame` works too, if PyArrow is there. While you use a query or its result, do
+  not change the data that it reads in place: not a frame, and not a NumPy array or buffer that
+  a table or the batches of a stream use. Quixote does not copy them, so the answer can be
+  wrong or the program can crash.
 - An Arrow file that PyArrow has mapped into memory (`pa.memory_map()`) works like any other
   table. Open it once and keep the table: a new mapping has to load its pages again. The file
   must not get shorter or change meanwhile. If it gets shorter, the operating system ends
@@ -275,6 +277,20 @@ would then see others of the same moment that come after it. Pass
 ```python
 --8<-- "examples/trailing_price.py"
 ```
+
+## Give a calculation a name
+
+An expression can put several aggregates together, such as `(price * size).sum() / size.sum()`.
+A Python function that returns it gives the calculation a name. It then works in `agg()`, in `select()`
+without keys, in `window()` and in `window_join()`:
+
+```python
+--8<-- "examples/named_calculation.py"
+```
+
+Outside of the aggregates you can use constants. `agg()` also takes the keys of the grouping there,
+`window()` the columns of the row, and `window_join()` those of the left row.
+See [Aggregates in one expression](semantics.md#aggregates-in-one-expression).
 
 ## Disk spilling
 

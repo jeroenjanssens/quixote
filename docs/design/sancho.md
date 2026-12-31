@@ -211,6 +211,58 @@ has found belongs to the whole group, so it has no name there. **If the same nam
 another value above, the program is refused.** After `volume = sum(volume)` nobody could be sure
 what `sum(volume)` adds up.
 
+In front of a dot stands a row, so there values and columns play no part. The name is a row of a
+condition around it, then a row or rows that a line above has found, then the source itself, then
+a row that the source defines, then a table of the program with one row. A row that a table
+defines under the name of the table itself is refused where somebody reads it.
+
+### Functions of a program
+
+`function f(a, b) = E` gives the expression `E` a name. A use `f(x, y)` means the tree of `E` with the
+trees of `x` and `y` in the places of `a` and `b`, as if in brackets. It is written out before
+anything else on this page is looked at. So types, missing values and what a row may know are those
+of the tree at the use, and nothing here needs a rule for functions.
+
+- **A name in `E` has one meaning, settled where the function stands:** a parameter, a value for the
+  whole program above it, or a function above it. Nothing at the place of a use can change it.
+  Everything in `x` and `y` means what it means at the use.
+- `E` names no table and no column, so a function gets rows only through its parameters.
+- A function cannot use itself, and what is written out has at most 100,000 parts for each use.
+
+### Definitions and measures
+
+`define d = E` and `measure m = E` stand at the end of an input or a table `T`. They give a name to a value of each row of `T`, or
+of many of its rows. A use means the tree of `E` in brackets, and is written out like that of a function. So these need no rule
+for types, missing values or later data either.
+
+- **Each name in `E` is settled in `T`:** a row of a condition inside of `E`, a column of `T`, a definition of `T` above it, or a value or a table
+  of the program above it. At the use, the columns are those of the row or the rows for which `E` is asked. A row with a name in
+  `E` is another one than a row with the same name at the use.
+- `E` is checked where it stands, also if nobody uses it: for `define` as a line of `each row of T`, for `measure` as one of `one group of T`.
+  What was accepted there works at each use. So an `otherwise` in it can be of no use where a value is known to be there.
+- **Of a row that is not there, `r.d` is missing,** as a column of it is. It means `E if r is present else missing`.
+- `define` is a value of one row and looks at no neighbors. It can be a row of another table. `measure` is not the same as a column:
+  it is computed from the members each time, so `m` for a group of groups is right where a mean of means is not.
+- `m(where C)` adds `C` to the condition of each aggregate in `E` that goes over the rows of `T`.
+- **`T` hands a definition on** to a table with `keep all`, or through `keep only`, if every column that `E` names is there and is the one of `T`.
+
+### Tables with parameters
+
+`table f(A, b, c = E): H L` is a pattern: a header `H` and lines `L` in which the parameters stand for tables or for values. `table t = f(X, y)`
+means the table `t: H L` with `X` in the places of `A`, and the trees of `y` and `E` in those of `b` and `c`, as if in brackets. It is written out before
+anything else is looked at, like a function. So it needs no rule for types, missing values or later data.
+
+- **What is given for a value is settled first,** as a value of a row of the table that `H` goes along. Nothing in `L` can change that.
+- **A name in `H` and `L` is** a parameter, a line above in `L`, a column of the source, or a value, a function or a table of the program above the pattern. What
+  stands below the pattern has no meaning in it, also if it stands above `t`.
+- **If the source is a parameter, a name that is both something of it and something above is refused.** Of it are its columns and definitions, and above are values
+  and tables. The text of the pattern does not show the columns. So a new column in the input stops the program and does not change its result.
+- **What `X` and `t` are called plays no part in `L`.** `A.x` is the `x` of the table that is given, whatever else is called `x`, and only a parameter in front of a dot,
+  `of`, `as` or `[` stands for a table.
+- The definitions of the pattern are those of `t`, so in them `f` is another name for `t`. A value that reads columns of the source means nothing there.
+- The pattern itself is not checked further than that each parameter is used, and only for tables or only for values.
+- An `otherwise` or a mark for later data can be right for one table and of no use for another one. It is refused if no table needs it.
+
 ## Looking at other rows
 
 ### Rows of another table
@@ -581,6 +633,8 @@ For every program that is accepted, on all data on which it runs without an erro
 | A sum of nothing is 0 | been missing, as in SQL | The size of no trades is 0. Then a sum needs no `otherwise` |
 | A result that does not fit is an error | wrapped around, or given a float | A wrong number is worse than none |
 | An error counts only if the result needs the value | counted in every column | The engine would have to compute what nobody asked for |
+| Definitions and measures are no columns | been columns that are computed only if needed | `keep all` would bring all of them into the result, and a measure has no value for one row |
+| In a table with parameters, a name that is a value above and a column of the given table is refused | let the column win, as in other tables | Whoever reads the text does not see the columns, and a new one would change the result |
 | A decimal column and a float column do not mix | converted one of them | The program says which digits it is ready to lose |
 | `otherwise` beside a sum needs brackets | had a strength of its own | `price - fee otherwise 0` has two readings. Both fit by their types, and they differ where a fee is missing |
 | `20 rows` means 20 rows, or missing | taken what is there | A mean of three values looks like one of 20 |
@@ -594,6 +648,6 @@ For every program that is accepted, on all data on which it runs without an erro
 for every program. They cost more time. Comparing an int column with a float column is refused
 today. It could be allowed later, by the exact value, and would break no program.
 
-**Later.** These parts have a design and are not on this page: functions, definitions and measures
-of a program, and files that share them; tables with parameters; sessions; a table made from
-several tables or from pairs of rows; and a row for each point in time.
+**Later.** These parts have a design and are not on this page: files that share functions and tables;
+sessions; a table made from several tables or from pairs of rows; and a row
+for each point in time.

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "query.h"
+#include "composed_reductions.h"
 #include "iterate.h"
 #include "kernels_ext.h"
+#include "distinct_steps.h"
 #include "host_function.h"
 #include "list_unnest.h"
 #include "shared_subplan.h"
@@ -543,10 +545,35 @@ Query Query::AsofJoinUsing(Query right, std::vector<std::string> keys, const std
   }));
   return joined.Select(SharedOnce(joined.schema(), schema(), keys, names, JoinType::Left));
 }
+namespace {
+// For an operator that adds a column for each function: its functions can stand inside of other expressions. `add` adds each different
+// one once, and a projection makes the values. A column outside of all functions has to be one of `query`, and not one that `add` makes.
+// `unknown` is called with the name of any other.
+Query Compose(const Query& query, const std::vector<Expr>& expressions, bool (*is_function)(detail::Op), const char* unnamed,
+              const std::function<void(const std::string&)>& unknown, const std::function<Query(std::vector<Expr>)>& add) {
+  if (std::ranges::any_of(expressions, [](const Expr& e) { return detail::ExprAccess::Get(e).op != detail::Op::Alias; }))
+    throw EngineError(ErrorCode::Invalid, unnamed);
+  const auto& own = query.schema().fields;
+  const auto taken = [&](const std::string& prefix) { return std::ranges::any_of(own, [&](const Field& f) { return f.name.starts_with(prefix); }); };
+  auto parts = detail::SplitReductions(expressions, own.size(), is_function, taken, [&](const detail::ExprNode& column) {
+    if (std::ranges::find(own, column.name, &Field::name) == own.end()) unknown(column.name);
+  });
+  std::vector<Expr> outputs;
+  for (size_t i = 0; i < own.size(); ++i) outputs.push_back(detail::ExprAccess::ColumnAt(i));
+  std::ranges::move(parts.values, std::back_inserter(outputs));
+  return add(std::move(parts.reductions)).Select(std::move(outputs));
+}
+}  // namespace
 Query Query::WindowJoin(Query right, std::vector<std::string> left_keys, std::vector<std::string> right_keys,
                         std::string left_time, std::string right_time, std::vector<Expr> aggregates, TimeRange range) const {
   if (data_->binding.session != right.data_->binding.session)
     throw EngineError(ErrorCode::Invalid, "join inputs must belong to the same session");
+  if (detail::ComposesReductions(aggregates, detail::ReadsFrame))
+    return Compose(*this, aggregates, detail::ReadsFrame, "the aggregates of a window join require an alias", [](const std::string& name) {
+      throw EngineError(ErrorCode::Invalid, "'" + name + "' is no column of the left rows. A value of the other side has to stand inside of an aggregate");
+    }, [&](std::vector<Expr> parts) {
+      return WindowJoin(std::move(right), std::move(left_keys), std::move(right_keys), std::move(left_time), std::move(right_time), std::move(parts), std::move(range));
+    });
   // A step of its own, because the planner may bind the right input again on rows that it shares.
   auto inputs = detail::BindRangeInputs(*right.data_->plan, right_keys, right_time, aggregates, range);
   const auto read = detail::QueryData::Derive(right.data_, [=](const detail::BoundPlan& plan) {
@@ -750,9 +777,27 @@ Query Query::FillGaps(std::string time, std::vector<std::string> series, FrameBo
 }
 Query Query::Window(std::vector<std::string> partition_by, std::vector<SortKey> order_by,
                     std::vector<Expr> expressions, WindowFrame frame) const {
+  if (detail::ComposesReductions(expressions, detail::IsWindowFunction))
+    return Compose(*this, expressions, detail::IsWindowFunction, "window outputs require an alias",
+                   [&](const std::string& name) { detail::ThrowUnknown("unknown field: ", schema().fields, name); },
+                   [&](std::vector<Expr> parts) { return Window(std::move(partition_by), std::move(order_by), std::move(parts), std::move(frame)); });
   return Query(detail::QueryData::Derive(data_, [partitions = std::move(partition_by),
       order = std::move(order_by), values = std::move(expressions), frame = std::move(frame)](const auto& plan) {
     return detail::BindWindow(plan, partitions, order, values, frame);
+  }));
+}
+Query detail::QueryAccess::GroupByMany(const Query& query, std::vector<Expr> keys, std::vector<Expr> aggregates) {
+  return Query(QueryData::Derive(query.data_, [keys = std::move(keys), aggregates = std::move(aggregates)](const auto& plan) {
+    auto out = BindGroupBy(plan, keys, aggregates);
+    if (out.aggregate || !out.upstream) {
+      out.many_groups = out.aggregate;
+      return out;
+    }
+    // A projection computes the results from the groups.
+    auto groups = std::make_shared<BoundPlan>(*out.upstream);
+    groups->many_groups = groups->aggregate;
+    out.upstream = std::move(groups);
+    return out;
   }));
 }
 Query detail::QueryAccess::Window(const Query& query, std::vector<std::string> partitions, std::vector<SortKey> order,
@@ -910,7 +955,9 @@ void PlanText::Write(const Part& part) {
       continue;
     }
     if (!stage.predicates.empty()) text_ += " -> filter";
-    text_ += stage.distinct == detail::BoundPlan::Distinct::Rows ? " -> distinct [" :
+    if (!detail::DistinctInTwoSteps(stage, *part.input).empty())
+      text_ += " -> group in two steps [";
+    else text_ += stage.distinct == detail::BoundPlan::Distinct::Rows ? " -> distinct [" :
               !stage.keys.empty() ? " -> group [" :
               (stage.aggregate ? " -> reduce [" : " -> select [");
     // A group lists its keys, then the values it computes for each group.

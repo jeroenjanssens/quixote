@@ -263,6 +263,7 @@ void JoinInputNeeds(const JoinPlan& join, const ColMask& out_needed, ColMask& ne
       else need_right[i - nleft] = 1;
     }
   }
+  if (join.asof && join.asof->aggregates) NeedSecondColumns(*join.asof->aggregates, need_right);
 }
 
 struct SharedRemap {
@@ -595,6 +596,7 @@ std::shared_ptr<const BoundPlan> RewriteStage(const BoundPlan& stage,
     out->schema.metadata = stage.schema.metadata;
     out->upstream = std::move(pruned_upstream);
     out->aggregate = true;
+    out->many_groups = stage.many_groups;
     out->distinct = stage.distinct;
     out->predicates.reserve(stage.predicates.size());
     for (const auto& p : stage.predicates) out->predicates.push_back(remap(p));

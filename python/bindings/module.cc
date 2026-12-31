@@ -1029,6 +1029,17 @@ void Bind(nb::module_& module) {
         one["end_column"] = mistake.end_column;
         one["message"] = mistake.message;
         one["hint"] = mistake.hint;
+        nb::list uses;
+        for (const auto& use : mistake.uses) {
+          nb::dict at;
+          at["function"] = use.function;
+          at["line"] = use.line;
+          at["column"] = use.column;
+          at["end_line"] = use.end_line;
+          at["end_column"] = use.end_column;
+          uses.append(at);
+        }
+        one["uses"] = uses;
         out.append(one);
       }
       return out;
@@ -1036,7 +1047,8 @@ void Bind(nb::module_& module) {
        "EXPERIMENTAL: the mistakes for which sancho() would refuse a program, for an editor or an agent.\n"
        "The list is empty if it would not, and for now has only the first mistake. The words that are\n"
        "wrong stand from line and column to before end_line and end_column. All count from 1, and\n"
-       "columns count characters. hint is what to write instead, or empty. kind is one of three:\n"
+       "columns count characters. hint is what to write instead, or empty. If the words stand in a function\n"
+       "of the program, uses has where that is used, from the inside to a table. kind is one of three:\n"
        "invalid, type for a column or a parameter whose data do not fit the type in the program, and\n"
        "not_supported for what the language has and Quixote has not yet.")
     .def("execute", [](PySession& self, std::string_view script, nb::handle values, nb::handle tables, nb::handle memory,
@@ -1490,7 +1502,7 @@ void Bind(nb::module_& module) {
         selected.push_back(PyUnicode_Check(expression.ptr()) ? Col(nb::cast<std::string>(expression))
                                                              : Expression(expression));
       return std::make_unique<PyQuery>(self.value->Select(std::move(selected)), self.session);
-    }, "Project column names, expressions or scalar literals. Alias computed columns for stable names.\nReductions must be top-level and cannot be mixed with row expressions.")
+    }, "Project column names, expressions or scalar literals. Alias computed columns for stable names.\nReductions can stand together in one expression, but cannot be mixed with row expressions.")
     .def("distinct", [](const PyQuery& self) {
       return std::make_unique<PyQuery>(self.value->Distinct(), self.session);
     }, "Keep one copy of each row. Nulls compare equal.")
@@ -1733,7 +1745,9 @@ void Bind(nb::module_& module) {
       std::vector<Expr> aggregates; aggregates.reserve(expressions.size());
       for (nb::handle expression : expressions) aggregates.push_back(Expression(expression));
       return std::make_unique<PyQuery>(self.query.value->GroupBy(self.keys, std::move(aggregates)), self.query.session);
-    }, "Aggregate sum/count/count_rows expressions. No arguments returns distinct keys.\nWithout keys, all rows are one group, also when there are none.");
+    }, "Aggregate sum/count/count_rows expressions. No arguments returns distinct keys.\n"
+       "An expression can hold several aggregates, constants and the names of the keys.\n"
+       "Without keys, all rows are one group, also when there are none.");
   nb::class_<QueryProfile>(module, "QueryProfile")
     .def("summary", &QueryProfile::Summary)
     .def("to_dict", [](const QueryProfile& p) {

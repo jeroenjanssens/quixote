@@ -26,9 +26,9 @@ A complete program, and its result on the tables of
 ## Lines and names
 
 - A program is a list of declarations: `input` and `table`, and
-  [`let` and `parameter`](#values-for-the-whole-program) for values that all tables can use.
-  Each can use only what stands above it. The last `table` is the result. A program needs
-  at least one. `hindsight table` marks a table that [uses later data](time.md#look-at-what-came-later).
+  [`let` and `parameter`](#values-for-the-whole-program) for values that all tables can use, and
+  [`function`](#functions-of-your-own) for calculations. Each can use only what stands above it. The last `table` is the result. A program needs
+  at least one. [`define` and `measure`](#definitions-and-measures) name values of one input or table. `hindsight table` marks a table that [uses later data](time.md#look-at-what-came-later).
 - A declaration begins in the first column. Its lines are indented by two or three
   spaces. A line that is indented by four or more continues the line above. Tabs are
   refused.
@@ -100,9 +100,10 @@ several columns, and a column can have several roles:
 | `table t: each row of s` | each row of `s` |
 | `table t: each group of s by a, b` | each combination of `a` and `b` in `s`. Rows in which a key is missing are one group. A group of which a `where` drops all rows does not appear. |
 | `table t: one group of s` | the whole of `s`, also if it has no rows |
+| `table t = bars(s, 5 min)` | what [the table `bars` with parameters](#tables-with-parameters) says |
 
 `s` is an input or a table above. A key behind `by` is a column of `s`, or a calculation with a name:
-`by sym, start = floor(ts, 5 min), large = size >= 200`.
+`by sym, start = floor(ts, 5 min), large = size >= 200`. The name of a [definition](#definitions-and-measures) of `s` is enough.
 
 **Columns that are there by themselves.** A table with `each row of s` has the key, the
 series and the time of `s`, and they keep their roles. A table with `each group of s by a, b`
@@ -126,7 +127,8 @@ functions [`first` and `last`](functions.md#first-and-last) go by the time all t
 | `name = value` | A column of the result. | every table |
 | `let name = value` | A helper. It is no column. | every table |
 | `let name = last(…)` | A name for a row of another table, or for many. `name.column` is a value. | every table |
-| `keep a, b` | Takes columns over from the source. | `each row of` |
+| `keep a, b` | Takes columns over from the source. The value of a [definition](#definitions-and-measures) becomes a column. | `each row of` |
+| `keep vwap` | The same for a [measure](#definitions-and-measures) of the source. | groups |
 | `keep all` | All columns of the source that this table does not define itself. | `each row of` |
 | `keep all except a, b` | The same without some. | `each row of` |
 | `where condition` | Only the rows for which the condition is true. In a table of groups, it chooses the rows that go into the groups, so it stands above the calculations. | every table |
@@ -141,6 +143,7 @@ These come after the columns, in this order:
 | `first 10 rows` | Only these rows. |
 | `first 2 rows for each sector` | The first two for each value of one or more columns. |
 | `keep only a, b` | Only these columns, in this order. |
+| `define name = value`, `measure name = value` | [Names for the tables below](#definitions-and-measures), and no columns. Also at the end of an input. |
 
 ```sancho
 --8<-- "examples/sancho/largest.sancho"
@@ -239,10 +242,10 @@ Without `last`, it is all rows. An aggregate makes one value of them, and `let` 
 - **`prior` and windows go along the rows of their own table only,** and not along `t`. For the price before a row of `trades`, make a
   table with `former = prior(price)` first, and read `t.former` here.
 - **A condition without `==`** compares each row with all rows of the other table. For two large tables that takes long.
-- **Slow in this release:** over a range of time, some functions go through the whole series for each row. These are `arg_min`,
-  `arg_max`, and any that also use the current row inside, as in `sum(near.price - price)` or `count(near where near.price > price)`.
-  With 20,000 rows in one series that takes seconds. `sum`, `min`, `max`, `first` and `last` of the other table alone take
-  milliseconds, and so does `arg_max(last 5 min of price, size)` along the rows of one table.
+- **Slow in this release:** over a range of time, a function that also uses the current row inside goes through the whole series for each
+  row, as in `sum(near.price - price)` or `count(near where near.price > price)`.
+  With 20,000 rows in one series that takes seconds. The same as a [join with a range in SQL](../sql.md#joins-and-common-table-expressions)
+  takes milliseconds. Functions of the other table alone take milliseconds, also `arg_max(near.price, near.size)`.
 - `count(own)` counts the rows, `exists(own)` asks whether there is one, and `count(own where own.size > 100)` counts some of
   them. All others take a column: `sum(own.size)`, `max(own.price * own.size)`.
 - For a table without a series there is no `last(T through ts)`. Write `last((market as m through ts).price)`.
@@ -391,7 +394,7 @@ column before it reads any data.
 
 ## Functions
 
-The [functions](functions.md) have a page of their own.
+The [functions](functions.md) have a page of their own. You can [add your own](#functions-of-your-own).
 
 ## Values for the whole program
 
@@ -417,6 +420,107 @@ the module `datetime`. A value is never read as text of the program, so nobody c
   for 5.
 - ADBC cannot give values yet.
 
+## Functions of your own
+
+`function name(a, b) = value` in the first column gives a calculation a name. A use stands for the value with its arguments in the
+places of `a` and `b`, as if in brackets:
+
+```sancho
+--8<-- "examples/sancho/own_functions.sancho"
+```
+
+```text
+--8<-- "examples/sancho/own_functions.txt"
+```
+
+- **It works wherever its value would.** `vwap` above goes over rows of another table in `fills`, and over the rows of a group in `result`.
+- **The body names only its parameters,** values for the whole program above it, and functions above it. A column or a table has to
+  come from where the function is used. So `price` in a body is never the column of a table by accident.
+- **An argument is one value, or rows that have a name.** With `function vwap(r) = sum(r.price * r.size) / sum(r.size)` and
+  `let near = quotes of sym through ts`, write `vwap(near)`. A window belongs into the body, or around one value: `vwap(last 20 rows of price, size)`
+  is refused.
+- **A parameter can be a size,** as in `function smooth(x, n) = mean(last n rows of x)`. Its argument is then the same for all rows.
+- **Types are checked where it is used.** `function change(x) = x - prior(x)` works for prices and for times. A function that looks ahead
+  needs `hindsight` in each table that uses it.
+- A function cannot use itself.
+
+A mistake in a body has two places, and the message names both: first the body, and then the use.
+
+```sancho
+--8<-- "examples/sancho/two_places.sancho"
+```
+
+```text
+--8<-- "examples/sancho/two_places.txt"
+```
+
+## Definitions and measures
+
+A name for a calculation can also belong to a table. `define` names a value of each row, and `measure` a value of many rows. They
+stand at the end of an input or a table, and every table below can use them:
+
+```sancho
+--8<-- "examples/sancho/definitions.sancho"
+```
+
+```text
+--8<-- "examples/sancho/definitions.txt"
+```
+
+| Where | A definition | A measure |
+| --- | --- | --- |
+| in `each row of trades` | `paid`, like a column | |
+| in a table of groups of `trades` | `max(paid)`, or a definition behind `by` | `vwap` |
+| for many rows of `trades`, `let near = trades of …` | `max(near.paid)` | `near.vwap` |
+| for one row of `trades`, `let t = last(trades of …)` | `t.paid`, missing if there is no such row | |
+
+- **They are no columns.** Nothing is calculated for one that nobody uses. `keep over` makes a column of it.
+- **A definition can be a row,** as `quote` above. Then `quote.bid` is a value.
+- **The body names only columns of its own table,** definitions above it there, and values, functions and tables above. A name
+  means the same at every use, whatever has that name there.
+- **It has to be right for every row of its table.** It is checked where it stands, so a `where fee is present` in a table that uses it does not
+  help. Write `fee otherwise 0` in the body.
+- **A measure stays right for every group,** because it goes over the rows of that group. Do not take the mean of a column `vwap`: that gives
+  a small group the weight of a large one.
+- **For some of the rows,** write a condition: `vwap(where size >= 200)`, or `near.vwap(where near.size >= 200)`. It holds for each function in the measure.
+- **`keep all` hands them on** to the new table, each one if all columns that it needs are still there and mean the same. `keep only` drops those
+  that lose a column. Other tables have only their own.
+- **A definition that looks ahead** needs `hindsight` in each table that uses it.
+- In a definition, nothing goes along the rows: `prior(price)` or `mean(last 20 rows of price)` is a column of a table.
+- `max(near.over)` is not supported yet, because `over` looks into a third table for each of these rows. Keep it as a column first.
+
+**Which one to take:** a definition or measure if the value belongs to one table, such as what `vwap` means for `trades`. A
+[function](#functions-of-your-own) if other tables with other columns need it too. A measure can call a function.
+
+## Tables with parameters
+
+`table bars(T, width, value = price): …` describes how a table is made. `table hours = bars(trades, 1 h)` makes one:
+
+```sancho
+--8<-- "examples/sancho/tables_with_parameters.sancho"
+```
+
+```text
+--8<-- "examples/sancho/tables_with_parameters.txt"
+```
+
+- **A parameter stands for a table or for a value.** What it is, its use in the text decides: `T` above is a table and `value` a value. A number of
+  rows works too, as in `mean(last n rows of price)`. For a column of `T`, write its name, or `T.price`.
+- **What is given for a value means the columns of the table that is given,** here `ask` and `bid` of `quotes`. A line of `bars` that has the same name
+  changes nothing. It can also look along the rows, as in `price - prior(price)`, or be an aggregate for a table of groups.
+- **Give values in their order, or by name:** `bars(quotes, 1 h, value: ask - bid)`. Those with a default stand last and can be left out. A default can be a
+  column of the table that is given.
+- **The text knows only what stands above it.** If a name in it is a value or a table above and also a column of the given table, the program is refused.
+  Nobody who reads the text could see which one is meant. Write `T.limit` for the column: that is always the one of `T`.
+- **It is checked for each table that is made with it.** So `price` in it needs a table with such a column. A message names the line in the text and the line that
+  makes the table. Without any table, only its grammar and its parameters are checked.
+- **An `otherwise` or a `hindsight` can be there for one table only.** It is a mistake only if no table needs it.
+- **Every table that is made needs a name of its own.** `each row of bars(trades, 1 h)` is not supported yet. The table has its lines in `bars`. For more of
+  them, write `table more: each row of hours` and `keep all`.
+- Its [definitions and measures](#definitions-and-measures) belong to each table that is made. They cannot use a parameter that is given columns.
+
+**Which one to take:** a function for a value, and a table with parameters if several tables have the same rows and lines.
+
 ## Run a program
 
 | From | Call | Gives |
@@ -433,6 +537,7 @@ that is empty if `sancho` would accept the program. Each mistake has these field
 | `kind` | `invalid`; `type`, if the data have another type; or `not_supported` |
 | `line`, `column`, `end_line`, `end_column` | the place, counted from 1 in characters. The end is behind the last character. |
 | `message`, `hint` | what is wrong, and what to write. The hint can be empty. |
+| `uses` | If the place is in a [function](#functions-of-your-own) or a [definition](#definitions-and-measures) of the program, or in a [table with parameters](#tables-with-parameters), a list of where that is used: first itself, then the one that uses it, and so on up to a table. Each has `function` and the four numbers of a place. Else it is empty. |
 
 It gives only the first mistake. It reads no rows, but it needs the tables with their columns. Empty ones are enough
 ([example](index.md#find-mistakes-before-there-are-data)).
@@ -463,7 +568,13 @@ line of the program.
 | `this is a row, and one value is needed` | Write a column behind it: `last(…).mid`. |
 | `'quote' is a row` | Write a column of it: `quote.mid`. |
 | `'price' has many values in a group` | Use `max(price)` or `min(price)`, or put `price` behind `by`. |
-| `` `keep` is for a table of rows `` | In a group, write a function: `price = max(price)`. |
+| `there is no 'price' in the function `f`` | Make it a parameter: `function f(x, price) = …`. |
+| `'vwap' is a measure, and needs many rows` | Use it in a table of groups, or name some rows: `let near = trades of …`, and then `near.vwap`. |
+| `'limit' is a value above and also a column of 'quotes'` | In a table with parameters nobody can see which one is meant. Write `T.limit`, or give the value another name. |
+| `there is no 'price' in 'quotes' above` | The default of a parameter is no column of this table. Give another value, as in `value: bid`. |
+| `only a measure takes a condition` | Put the condition into a function: `max(near.price where near.size > 1)`. |
+| `'trades' defines it, and 'fills' hands on only what it has all columns for` | Write `keep all` in `fills`, or define it there again. |
+| `` `keep` is for a table of rows, or for measures `` | In a group, write a function: `price = max(price)`. |
 | `this condition can be missing, and then neither side is right` | Ask `x is present` first, or write `(condition) otherwise false`. |
 | `` `otherwise` can be read in two ways here `` | Put brackets around the one that you mean. The second line shows both. |
 | `this is never missing, so `otherwise` has nothing to do` | Leave `otherwise` out. |
@@ -511,9 +622,9 @@ line of the program.
 
 These belong to the language, and the message for them ends with `is not supported yet`:
 
-- **Declarations:** `function`, `use`, and tables with parameters
+- **Declarations:** `use`, and a [table with parameters](#tables-with-parameters) that is made without a name of its own
 - **Tables:** sessions (`split when`), pairs of rows, a table made from several tables, a row for each point in time
-- **Lines:** `expect`, `define`, `measure`
+- **Lines:** `expect`
 - **Functions:** `median`, `quantile`, `std`, `corr`, `any`, `every`, `rank`, and `distinct`, `weight:` or `down` inside of a function.
   For a weighted mean, write `sum(price * size) / sum(size)`. For different values, make
   [a table of groups](functions.md#over-many-rows).
@@ -540,25 +651,34 @@ the later trades in it too, so beside a single trade it tells the future.
 
 ```text
 program  = declaration { declaration } ;                  at least one table
-declaration = input | table
+declaration = input | table | pattern | made
          | "let" name "=" value nl
-         | "parameter" name ":" type [ "=" value ] nl ;
+         | "parameter" name ":" type [ "=" value ] nl
+         | "function" name "(" name { "," name } ")" "=" value nl ;
 
-input    = "input" name nl { inputline nl } ;
+input    = "input" name nl { inputline nl } { definition nl } ;
 inputline = [ role ] name ":" type | role name { "," name } | "known" value ;
 role     = "key" | "series" | "time" ;
 type     = ( "bool" | "int" | "float" | "text" | "instant" | "time_of_day" | "duration"
          | "decimal" "(" int "," int ")" | "date" [ "in" text ] ) [ "?" ] ;
 
-table    = [ "hindsight" ] "table" name ":" header [ "where" value ] nl { line nl } { end nl } ;
+definition = "define" name "=" ( value | row ) | "measure" name "=" value ;
+
+pattern  = [ "hindsight" ] "table" name "(" parameter { "," parameter } ")" ":" header
+           [ "where" value ] nl { line nl } { end nl } { definition nl } ;
+parameter = name [ "=" value ] ;
+made     = "table" name "=" name "(" given { "," given } ")" nl ;
+given    = [ name ":" ] value ;                            for a table its name
+
+table    = [ "hindsight" ] "table" name ":" header [ "where" value ] nl { line nl } { end nl } { definition nl } ;
 header   = "each" "row" "of" name
          | "each" "group" "of" name "by" groupkey { "," groupkey }
          | "one" "group" "of" name ;
 groupkey = [ "time" ] name [ "=" value ] ;
 line     = "let" name "=" ( value | row | rows )
          | [ "hindsight" ] name "=" value
-         | "keep" name { "," name }
-         | "keep" "all" [ "except" name { "," name } ]
+         | [ "hindsight" ] "keep" name { "," name }
+         | [ "hindsight" ] "keep" "all" [ "except" name { "," name } ]
          | "where" value ;
 end      = "having" value
          | "sort" "by" value [ "down" ] { "," value [ "down" ] }
@@ -579,9 +699,10 @@ sum      = product { ( "+" | "-" ) product } ;
 product  = unary { ( "*" | "/" ) unary } ;
 unary    = "-" unary | primary [ "^" unary ] ;
 primary  = number | text | length | moment | "true" | "false" | "missing"
-         | name | name "." name | row "." name | "(" rows ")" "." name | call | "(" value ")" ;
+         | name | name "." name | row "." name | "(" rows ")" "." name | call | measure | "(" value ")" ;
 
 call     = function "(" [ over ] [ "where" value ] ")" ;
+measure  = [ name "." ] name "(" "where" value ")" ;
 over     = value { "," value } | rows
          | window ( "this" | value { "," value } )
          | ( "this" | value { "," value } ) "within" ( "all" | value | "(" value { "," value } ")" ) ;

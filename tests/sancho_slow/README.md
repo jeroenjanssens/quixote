@@ -29,6 +29,22 @@ $ build/dev/sqltest --stress build/generated-sancho
 The first one computes the answers in `tests/sancho` again. The second one writes random programs with the answers of the interpreter, and
 the third one gives them to the engine. DuckDB makes the tables for both. The nightly job does that with a new seed.
 
+In about a third of the random programs, some calculations stand in functions: values of columns, keys of groups and the delay of an input.
+`roles.py` writes them out itself, so a key that a function makes from a time has to give both sides the same time and series. In about as many,
+some calculations stand in a `define` or a `measure` of the table that they read. The checker has to make the same core of the program with functions and
+definitions and of the one without. Some programs lack a pair of brackets, most often beside an `otherwise`.
+
+A name in a body has one meaning, whatever has the same name where the body is used. `definitions_*.test` try that (`random_definitions.py`). Columns, rows,
+values, definitions, functions and parameters get their names from one small pool there. Each program is written a second time without definitions and with
+names that cannot meet, and the checker has to make the same core of both.
+`tables_*.test` do the same for tables with parameters (`random_tables.py`): the second text has each table written out by hand. They also have programs that must be
+refused, because a name in the text means nothing there or could mean two things. A mistake that makes the checker accept too much shows only in these.
+
+**Every kind of name can meet every other one** in `random_names.py`, which has a list of the kinds. The second command makes a thousand such programs for each
+file `tables_*.test`. A program is made of things without names first. Then all get one from the same small pool, also tables, parameters, and tables with parameters. That
+file has the rules of the reference by itself: what a name means to whoever reads the text, and when nobody can know that. **Whoever adds something that has a name
+adds it there,** puts a mistake into the checker that mixes it up with something else, and sees that it is found.
+
 ## No program looks ahead
 
 The checker refuses a program unless it can prove that no row uses later data ([the rule and its proof](../../docs/design/sancho.md#what-a-row-may-know)).

@@ -526,6 +526,23 @@ to any earlier unordered grouping. Direct column aliases retain field metadata;
 computed expressions clear it. Schema metadata survives. Duplicate output names
 and mixed scalar/reduction projections are errors.
 
+#### Aggregates in one expression
+
+`agg()`, `select()` without keys, `window()` and `window_join()` take expressions over several
+aggregates or window functions, as in `price.max() - price.min()` or `price - price.lag()`. The engine
+computes each different one once and puts the results together afterwards. So the types and nulls are
+those of the parts: `sum() / sum()` is null if a sum is.
+
+Outside of the aggregates only some columns have one value:
+
+- in `agg()` the keys, by their names in the result,
+- in `window()` those of the row,
+- in `window_join()` those of the left row. If both sides have a `price`, `price - price.max()` takes the left row's
+  own `price` and the largest one of the other side.
+
+An aggregate inside of another one, as in `price.max().sum()`, is refused. Compute the inner one in a query
+of its own first. `window()` and `window_join()` need an `alias()` for each result.
+
 `sort("key", "other", descending=[False, True])` orders rows by named columns.
 Equal keys keep incoming order. Nulls come last by default in either direction;
 use `nulls_first=True` to put them first. With a positive limit immediately
@@ -705,10 +722,12 @@ inputs, including suffixed names. Only pairs where it evaluates to true count
 as matches. Semi and anti joins return the original columns of the kept side.
 
 With a `filter`, a join of any kind can leave out its keys, as in
-`left.join(right, how="left", filter=qe.col("start") < qe.col("time"))`. It then
-tests every pair of rows, so its time grows with the product of the two row
-counts, and it keeps its right input in memory as a cross join does. Give at
-least one key where you can.
+`left.join(right, how="left", filter=qe.col("start") < qe.col("time"))`. It keeps
+its right input in memory then, as a cross join does. A range like this one is looked
+up: a number, date or time of the right side is compared with something from the left
+side, at one end or at both. For any other condition the join tests every pair of
+rows, so its time grows with the product of the two row counts. Give at least one key
+where you can.
 
 ### The latest row at a time
 
@@ -756,9 +775,10 @@ news.window_join(
 points count: `"both"` (the default), `"left"`, `"right"` or `"none"`. The call above
 takes the five minutes before the news and leaves out trades at its own time.
 
-It takes the aggregates of [window functions](#window-functions) that read one column, and
+It takes the aggregates of [window functions](#window-functions), and
 also `first_value()`, `last_value()` and `nth_value()` in the order of time. They have the same
-types. Without rows a sum is null and a count zero.
+types, and several can stand [in one expression](#aggregates-in-one-expression), also with columns of the left row. Without rows a sum is null and a count zero.
+`qe.col("price").arg_max("size")` is the price of the largest trade in the range, and the first of them in time if several are equally large.
 Keys, times and nulls follow the rules of `asof_join`, but the right input has to fit
 into memory. The last digits of a
 floating-point sum or average can depend on the order of the left rows and on how they
@@ -960,5 +980,9 @@ have changed. A pattern without a match and a directory without `.parquet` files
 ## Disk spilling
 
 Sorts, the sorts of [windows](#window-functions), hash joins, as-of joins, grouped aggregates, intersections and differences can use temporary files when the runtime has a spill directory. So can a part of a query that is evaluated once and read several times, such as a `WITH` query with a window. It takes no more than half of the spill byte limit, and keeps the rest of its rows in memory. An empty directory setting disables spilling. A zero spill byte limit allows unlimited disk use. The working memory limit still applies to input, each merge, and collected output. Stream results to consume an output larger than the query budget.
+
+Sorts, grouped aggregates and `count(DISTINCT)` go to disk only when their next step does not fit into the budget. A hash join keeps the rows of one side until its end,
+so it leaves room for the rest of the query and goes to disk a little earlier. `count(DISTINCT)` over texts or with texts as group keys goes there from a quarter of the budget on. On disk
+a query takes several times as long ([#1297](https://github.com/kenn-io/quixote/issues/1297)). So if your data fit into memory with little to spare, it can be faster without a directory.
 
 Runtime statistics report live disk use (`spilled_bytes`), its lifetime peak (`peak_spilled_bytes`), and all bytes written including intermediate merges (`total_spilled_bytes`). Closing or cancelling the query releases its files.
