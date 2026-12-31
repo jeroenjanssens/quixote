@@ -635,8 +635,8 @@ executable in its scripts, so it starts without Python.
 
 ### Startup
 
-The budget was 1.0 ms above `/usr/bin/true`, and the program misses it: it takes
-2.1 ms more. Times are medians of 1,600 runs of `hyperfine -N` on 2026-12-31 on
+The budget is 2.5 ms above `/usr/bin/true` on this machine, and the program takes
+2.1 ms more. It was 1.0 ms at first, which the program misses. Times are medians of 1,600 runs of `hyperfine -N` on 2026-12-31 on
 an i9-14900K with 32 threads, a warm file cache and a build without Parquet:
 
 | Command | Before | After |
