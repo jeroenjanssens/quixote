@@ -1,0 +1,329 @@
+{
+  "runs": [
+    {
+      "engine": "duckdb-metadata-cache",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v2/others-round-3/duckdb-metadata-cache-18t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb-metadata-cache"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T00:11:13Z",
+      "background_cpus_before": null,
+      "result": "duckdb-metadata-cache-18t-warm-session.json",
+      "sha256": "62b5855b86f8162e78f9b5c0311ec823318310a3394d1e1c09968e152c9716fb",
+      "wall_s": 56.737,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        16.26,
+        18.27,
+        17.22
+      ],
+      "loadavg_after": [
+        22.11,
+        19.7,
+        17.86
+      ],
+      "benchmark_cpu_s": 901.098,
+      "other_cpu_s": 7.14,
+      "shared": true,
+      "elapsed_s": 73.1
+    },
+    {
+      "engine": "duckdb-dev-metadata-cache",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "--with",
+        "duckdb==2.1.0.dev2612211253",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v2/others-round-3/duckdb-dev-metadata-cache-18t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb-dev-metadata-cache"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T00:12:27Z",
+      "background_cpus_before": null,
+      "result": "duckdb-dev-metadata-cache-18t-warm-session.json",
+      "sha256": "3ab1ecb2df3db331a6209ea4892eeaffd31c5006ca70edfbcc80bd86c0d3cfa7",
+      "wall_s": 52.495,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        22.11,
+        19.7,
+        17.86
+      ],
+      "loadavg_after": [
+        22.46,
+        20.68,
+        18.4
+      ],
+      "benchmark_cpu_s": 849.66,
+      "other_cpu_s": 8.63,
+      "shared": true,
+      "elapsed_s": 67.6
+    },
+    {
+      "engine": "clickhouse-local",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_clickhouse.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v2/others-round-3/clickhouse-local-18t-warm-session.tmp.json",
+        "--configuration",
+        "clickhouse-local"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T00:13:34Z",
+      "background_cpus_before": null,
+      "result": "clickhouse-local-18t-warm-session.json",
+      "sha256": "32fd11fb8b62a59ccaa047141a0975440ecbe907dbe6bf42b0f41a0a0385cf9c",
+      "wall_s": 199.278,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        22.46,
+        20.68,
+        18.4
+      ],
+      "loadavg_after": [
+        8.32,
+        13.6,
+        15.81
+      ],
+      "benchmark_cpu_s": 1899.485,
+      "other_cpu_s": 50.46,
+      "shared": true,
+      "elapsed_s": 249.9
+    },
+    {
+      "engine": "datafusion-pushdown",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_datafusion.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v2/others-round-3/datafusion-pushdown-18t-warm-session.tmp.json",
+        "--configuration",
+        "datafusion-pushdown"
+      ],
+      "env": {
+        "TOKIO_WORKER_THREADS": "18"
+      },
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T00:17:44Z",
+      "background_cpus_before": null,
+      "result": "datafusion-pushdown-18t-warm-session.json",
+      "sha256": "47ef1dd191e12a15347b8c500bb81020f2807f01eed1c555bf66c3df9c722904",
+      "wall_s": 91.493,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        8.32,
+        13.6,
+        15.81
+      ],
+      "loadavg_after": [
+        14.28,
+        14.3,
+        15.81
+      ],
+      "benchmark_cpu_s": 1514.21,
+      "other_cpu_s": 13.78,
+      "shared": true,
+      "elapsed_s": 118.5
+    },
+    {
+      "engine": "polars",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_polars.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v2/others-round-3/polars-18t-warm-session.tmp.json"
+      ],
+      "env": {
+        "POLARS_MAX_THREADS": "18"
+      },
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T00:19:43Z",
+      "background_cpus_before": null,
+      "result": "polars-18t-warm-session.json",
+      "sha256": "d5bac64c46eff0ee5d97be6adb9f8fc45371a8a9d5ac6b7fa430b8ca6fe7b297",
+      "wall_s": 59.452,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        14.28,
+        14.3,
+        15.81
+      ],
+      "loadavg_after": [
+        16.67,
+        14.72,
+        15.82
+      ],
+      "benchmark_cpu_s": 984.144,
+      "other_cpu_s": 6.99,
+      "shared": true,
+      "elapsed_s": 74.4
+    },
+    {
+      "engine": "duckdb",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf100-v2",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/set/warm-session/tpch-100-v2/others-round-3/duckdb-18t-warm-session.tmp.json",
+        "--configuration",
+        "duckdb"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T00:20:57Z",
+      "background_cpus_before": null,
+      "result": "duckdb-18t-warm-session.json",
+      "sha256": "aec5c53879196d4e0b814b9e6dfa8245fdcc8d80720c022877cc7d4d65fabe3a",
+      "wall_s": 64.08,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        16.67,
+        14.72,
+        15.82
+      ],
+      "loadavg_after": [
+        17.89,
+        16.18,
+        16.31
+      ],
+      "benchmark_cpu_s": 908.782,
+      "other_cpu_s": 10.55,
+      "shared": true,
+      "elapsed_s": 86.5
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "100",
+  "dataset_sha256": "29b11d9f40135671931671fdf97752639e93643ceaca39c4d2b95278092417a0",
+  "files_sha256": "7b7afb52c2982e39cc73b65e8696f899da85219ba32d15b681e7212a1b6a1b68",
+  "manifest_sha256": "71f6d45c0c4596088321a2202bcef3e4fe91ec61c87ae9e79b2fa9d7aa5cf9bc",
+  "rewrite": {
+    "source_manifest_sha256": "c1745e15c71269396749bad0dd961e7dc3e55d217ad37f0b88b7d03de2261e55",
+    "writer": "duckdb 2.1.0.dev2612211253",
+    "parquet_version": "V2"
+  },
+  "source": {
+    "commit": "1170d54d07a3a76f820970ae3e7b5c90be573394",
+    "dirty": false
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_model": "arm",
+    "visible_cpus": 18,
+    "python": "3.14.6"
+  },
+  "pin": "none",
+  "numa_node": null,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

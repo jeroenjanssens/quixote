@@ -1,0 +1,76 @@
+{
+  "runs": [
+    {
+      "engine": "clickhouse-local",
+      "threads": 18,
+      "command": [
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_clickhouse.py",
+        "--data-dir",
+        "build/tpch-data/sf10",
+        "--threads",
+        "18",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/versions/sf10/round-2/clickhouse-local-18t-warm-session.tmp.json",
+        "--configuration",
+        "clickhouse-local"
+      ],
+      "env": {},
+      "cpus": [],
+      "monitored_cpus": [],
+      "watched": "socket",
+      "capacity_cpus": 0,
+      "environment": {
+        "temporary_directory": "~/workspaces/quixote-bench/tmp",
+        "temporary_file_system": "apfs"
+      },
+      "started_utc": "2026-12-31T07:31:42Z",
+      "background_cpus_before": null,
+      "result": "clickhouse-local-18t-warm-session.json",
+      "sha256": "660adf87732abd39ab2e0d7dfb364a9b041438326b3b3e5711490f947c3683c1",
+      "wall_s": 22.578,
+      "disk_read_bytes": null,
+      "loadavg_before": [
+        14.46,
+        11.57,
+        8.38
+      ],
+      "loadavg_after": [
+        10.17,
+        10.81,
+        8.21
+      ],
+      "benchmark_cpu_s": 210.334,
+      "other_cpu_s": 32.16,
+      "shared": true,
+      "elapsed_s": 30.7
+    }
+  ],
+  "condition": "warm-session",
+  "data_scale": "10",
+  "dataset_sha256": "374c4177cfd3271454236f0cc05044bad3651521ffcc920657684ce7e40f8931",
+  "files_sha256": "66a868d0e8f8dae38c3a79f61c842276f5f03e88acb6e3496211ae76238fdba3",
+  "manifest_sha256": "188d9ac4a78f977c97d3d7c344ab8e748b3d8a0f3d2ce7577591f799035508bd",
+  "rewrite": null,
+  "source": {
+    "commit": "1170d54d07a3a76f820970ae3e7b5c90be573394",
+    "dirty": false
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_model": "arm",
+    "visible_cpus": 18,
+    "python": "3.14.6"
+  },
+  "pin": "none",
+  "numa_node": null,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}
