@@ -87,16 +87,37 @@ void UnusedPoolsClose() {
   }
 }
 
-// It closes while its threads are being created, and every task that it accepted runs.
+// It closes while its threads are being created, and every task that it accepted runs. From five tasks on, the last
+// threads are created by others while it closes.
 void GrowingPoolsClose() {
   for (int round = 0; round < 300; ++round) {
     std::atomic<int> ran{0};
-    const int tasks = round % 5;
+    const int tasks = round % 12;
     {
       auto pool = MakeGrowingThreadPool(16);
       for (int i = 0; i < tasks; ++i) CHECK(pool->Submit([&] { ran.fetch_add(1); }));
     }
     CHECK(ran == tasks);
+  }
+}
+
+// It closes while other threads still submit, and these may be creating its threads at that moment.
+void GrowingPoolsCloseWhileOthersSubmit() {
+  for (int round = 0; round < 300; ++round) {
+    std::atomic<int> accepted{0}, ran{0};
+    auto pool = MakeGrowingThreadPool(16);
+    std::latch begin(3);
+    std::vector<std::thread> owners;
+    for (int i = 0; i < 2; ++i)
+      owners.emplace_back([&] {
+        begin.arrive_and_wait();
+        for (int task = 0; task < 8; ++task)
+          if (pool->Submit([&] { ran.fetch_add(1); })) accepted.fetch_add(1);
+      });
+    begin.arrive_and_wait();
+    pool->Close();
+    for (auto& owner : owners) owner.join();
+    CHECK(ran == accepted);
   }
 }
 
@@ -205,6 +226,7 @@ int main() {
   UnusedPoolsClose();
   PoolsStartSideBySide();
   GrowingPoolsClose();
+  GrowingPoolsCloseWhileOthersSubmit();
   GrowingPoolsAreFilledFromSeveralThreads();
 #ifndef _WIN32
   FailedCreationReachesTheCaller();
