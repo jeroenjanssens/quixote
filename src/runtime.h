@@ -252,7 +252,10 @@ struct RuntimeAccess {
   static std::size_t Queries(const SessionBinding& binding);
   static uint64_t MemoryLimit(const SessionBinding&, std::optional<uint64_t> override);
   // The limit of this session is the usual one, and nobody has asked for it.
-  static void LetQueriesGrow(const Session& session) noexcept;
+  // `runs_alone`: no file of the application that a query reads or writes, and no pipe, can wait for another query of the
+  // runtime. Else such a query does not grow, see CallsApplication().
+  static void LetQueriesGrow(const Session& session, bool runs_alone = false) noexcept;
+  static bool RunsAlone(const SessionBinding&) noexcept;
   // How much a query may ask for beyond that, or zero if somebody has set its limit.
   static uint64_t MostMemory(const SessionBinding&, std::optional<uint64_t> override);
   static std::shared_ptr<QueryState> Start(Session& session, Invocation invoke,

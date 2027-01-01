@@ -2,7 +2,6 @@
 // The quixote program: it runs SQL from -c, a file or stdin, and writes the rows of each statement that returns them
 // to stdout as CSV. See docs/design/csv.md, "The command-line program".
 
-#include "csv/write.h"
 #include "file_error.h"
 #include "path_text.h"
 #include "quixote/csv.h"
@@ -481,8 +480,9 @@ int Run(int argc, char** argv) {
     // A directory that is given is checked now, as by any runtime.
     auto runtime = detail::RuntimeAccess::MakeForProgram(options, !args.spill_dir);
     Session session(runtime, RuntimeOptions::DefaultQueryMemoryLimit(options.memory_limit));
-    // One query runs at a time, and nothing it calls starts another, so it can have some of what those would get.
-    detail::RuntimeAccess::LetQueriesGrow(session);
+    // One query runs at a time, and none waits for what this program reads and writes, so it can have some of what the
+    // others would get.
+    detail::RuntimeAccess::LetQueriesGrow(session, true);
     EnableCsvSql(session);
 #ifdef QUIXOTE_CLI_PARQUET
     EnableParquetSql(session);
@@ -505,11 +505,11 @@ int Run(int argc, char** argv) {
     for (const auto& statement : statements) {
       if (interrupted.load()) break;
       if (sql::ProducesRows(statement)) {
-        detail::csv::WriteToFile(sql::PlanStatement(session, statement, {}), out, csv, {}, false);
+        WriteCsv(sql::PlanStatement(session, statement, {}), out, csv);
         continue;
       }
       const auto result = sql::ExecuteStatement(session, statement, {}, {}, {}, cancelled);
-      if (result.table) detail::csv::WriteToFile(session.FromTable(*result.table), out, csv, {}, false);
+      if (result.table) WriteCsv(session.FromTable(*result.table), out, csv);
     }
     end(0);
   } catch (const ClosedPipe&) {

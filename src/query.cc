@@ -428,9 +428,10 @@ Contexts QueryContexts(const QueryData& data, ExecutionOptions options, bool col
 // How much memory a query may ask for once its limit is not enough. Only one that comes to its end by itself: others can wait for
 // the memory that it takes, and it must not wait for them. So neither a stream, whose caller may never take the last rows, nor one
 // that runs code of the application, which can start another query.
-uint64_t MostMemory(const QueryData& data, const ExecutionOptions& options) {
+uint64_t MostMemory(const QueryData& data, const ExecutionOptions& options, bool sink_calls_application = false) {
   const auto most = RuntimeAccess::MostMemory(data.binding, options.memory_limit);
-  return most && !CallsApplication(data) ? most : 0;
+  if (!most || RuntimeAccess::RunsAlone(data.binding)) return most;
+  return !sink_calls_application && !CallsApplication(data) ? most : 0;
 }
 
 std::unique_ptr<StreamData> StartExecution(const std::shared_ptr<const QueryData>& source, ExecutionOptions options,
@@ -1284,7 +1285,7 @@ SinkExecution QueryAccess::StartSink(const Query& query, SinkFactory factory, st
         ProfileScope activity(writer);
         return index < producers + preparations ? sink->Prepare(state, *output, index - producers) : sink->Write(state, index);
       }, options.memory_limit, std::move(cancel), producers + preparations + 1, {}, overlap.serial_start && producers == 1,
-      execution->profiler, counts.usual, nullptr, overlap.calls_application ? 0 : MostMemory(data, options));
+      execution->profiler, counts.usual, nullptr, MostMemory(data, options, overlap.calls_application));
   return SinkExecution(std::move(execution));
 }
 

@@ -610,9 +610,9 @@ echo "SELECT 1" | quixote
   limits, the host's memory limit, and a spill directory under `$TMPDIR` that
   is made at the first spill and removed at exit. Queries run one at a time, so
   each may grow from a quarter to half of the memory limit before it goes to
-  disk, as with the default limits of the library. Stdout is an `OutputFile`,
-  which could start another query and wait for it if it were the application's.
-  The program's own cannot, and says so.
+  disk, as with the default limits of the library. There, a query that reads a
+  pipe or a compressed file, or writes to an `OutputFile`, does not grow, because
+  another query could wait for it. In the program none can.
 - An error goes to stderr with exit status 1. A wrong argument exits with 2.
   The program ignores `SIGPIPE`. When stdout is closed (`EPIPE`), the query is
   cancelled and the program exits with status 0 and no message. Any other

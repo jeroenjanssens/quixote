@@ -293,6 +293,15 @@ int main(int argc, char** argv) {
       Expect(Start({.args = {"--threads", "2", "--memory-limit", "320MB", "-c",
                              "SELECT count(*) AS n FROM (SELECT md5(range::VARCHAR) AS h FROM range(1000000) ORDER BY h)"},
                     .env = {"TMPDIR=" + locked.string()}}), 0, "n\n1000000\n", "a sort in more than a quarter of the memory");
+      // Also if it reads a compressed file, or a pipe.
+      const auto rows = (folder / "hashes.csv").string();
+      Expect(Sql("COPY (SELECT md5(range::VARCHAR) AS h FROM range(1000000)) TO '" + rows + "'"), 0, "", "hashes");
+      CHECK(std::system(("gzip -1 -k -f '" + rows + "'").c_str()) == 0);
+      const std::string from_pipe = "cat '" + rows + "' | TMPDIR='" + locked.string() + "' '" + program + "' --threads 2 --memory-limit 320MB -c \"SELECT count(*) AS n FROM (SELECT h FROM '/dev/stdin' ORDER BY h)\" > '" + rows + ".n'";
+      CHECK(std::system(from_pipe.c_str()) == 0);
+      Expect(Start({.args = {"--threads", "2", "--memory-limit", "320MB", "-c",
+                             "SELECT count(*) AS n FROM (SELECT h FROM '" + rows + ".gz' ORDER BY h)"},
+                    .env = {"TMPDIR=" + locked.string()}}), 0, "n\n1000000\n", "a sort of a compressed file");
     }
     std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
   }

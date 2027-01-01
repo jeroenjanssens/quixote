@@ -38,6 +38,7 @@ struct SessionState {
   uint64_t id;
   uint64_t limit;
   bool default_limit = false;  // Nobody has set it. See BudgetState::most.
+  bool runs_alone = false;  // See RuntimeAccess::LetQueriesGrow.
   bool closed = false;
   MetadataCharge metadata;
   std::shared_ptr<SessionCatalog> catalog;
@@ -1923,7 +1924,11 @@ void RuntimeAccess::CheckOpen(const Session& session) {
   if (session.runtime_->state_->closed) throw EngineError(ErrorCode::Invalid, "runtime is closed");
   if (session.state_->closed) throw EngineError(ErrorCode::Invalid, "session is closed");
 }
-void RuntimeAccess::LetQueriesGrow(const Session& session) noexcept { session.state_->default_limit = true; }
+void RuntimeAccess::LetQueriesGrow(const Session& session, bool runs_alone) noexcept {
+  session.state_->default_limit = true;
+  session.state_->runs_alone = runs_alone;
+}
+bool RuntimeAccess::RunsAlone(const SessionBinding& binding) noexcept { return binding.session->runs_alone; }
 uint64_t RuntimeAccess::MostMemory(const SessionBinding& binding, std::optional<uint64_t> override) {
   return !override && binding.session->default_limit ? binding.runtime->memory_limit() / 16 * kMostSixteenths : 0;
 }

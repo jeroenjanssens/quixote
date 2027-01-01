@@ -123,17 +123,19 @@ def test_a_file_that_is_not_parquet_is_named(session, folder, damage, text):
         assert str(error.value).endswith(f"(Parquet file '{path}')")
 
 
-@pytest.mark.parametrize("name, kind", [("zones.csv", "a CSV file"), ("zones.TSV.gz", "a TSV file"), ("short.json", "a JSON file"), ("sales.vortex", "a Vortex file")])
+@pytest.mark.parametrize("name, kind", [("zones.csv", "a CSV file"), ("zones.TSV.gz", "a TSV file"), ("zones.txt", "a text file"), ("short.json", "a JSON file"), ("sales.vortex", "a Vortex file")])
 def test_a_file_of_another_kind_is_named(session, folder, name, kind):
     path = folder / name
     path.write_bytes(b"id\n" if name.startswith("short") else b"id,zone\n1,Newark Airport\n2,Jamaica Bay\n")
     reads = [lambda: session.sql(f"SELECT * FROM read_parquet('{path}')"), lambda: session.scan_parquet(path)]
-    if kind not in ("a CSV file", "a TSV file"):  # Those are read as what they are.
+    as_csv = kind in ("a CSV file", "a TSV file", "a text file")
+    if not as_csv:  # Those are read as what they are.
         reads.append(lambda: session.sql(f"SELECT * FROM '{path}'"))
     for read in reads:
         with pytest.raises(ValueError) as error:
             read()
         assert str(error.value).startswith(f"'{path}' is not a Parquet file, but {kind} by its name. Read it with ")
+        assert ("read_csv()" in str(error.value)) == as_csv
 
 
 def test_a_parquet_file_can_have_any_name(session, folder):

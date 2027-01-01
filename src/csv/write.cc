@@ -497,30 +497,6 @@ SinkExecution StartWrite(const Query& query, std::shared_ptr<WriteFile> file, co
     return std::allocate_shared<Writer>(ResourceAllocator<Writer>(resource), budget, resource, limit, schema, file, options, preparations);
   }, few ? 1 : kMostPreparations, execution, {.profile_name = "CsvWrite", .calls_application = calls_application, .serial_start = few});
 }
-
-void WriteToFile(const Query& query, std::shared_ptr<OutputFile> file, const CsvWriteOptions& options,
-                 ExecutionOptions execution, bool calls_application) {
-  if (!file) throw EngineError(ErrorCode::Invalid, "WriteCsv needs a file");
-  execution.profile = false;  // Nobody would get it, and it could fail after the file is finished.
-  std::shared_ptr<HostWriteFile> target;
-  std::exception_ptr error;
-  try {
-    if (options.overwrite) throw EngineError(ErrorCode::Invalid, "overwrite is only for a CSV file with a path");
-    // This thread waits for the write, which a thread of the runtime must not. Known before the write starts, or
-    // Abandon() could run beside a call of the file.
-    RuntimeAccess::CheckExternal(QueryAccess::Data(query).binding);
-    target = std::make_shared<HostWriteFile>(*file, kCsvFile, calls_application);
-    StartWrite(query, target, options, execution).Finish();
-  } catch (...) {
-    error = std::current_exception();
-  }
-  if (!target || !target->finish_called()) {
-    file->Abandon();
-    std::rethrow_exception(error);
-  }
-  // From here on only Finish() counts, as for WriteParquet.
-  if (target->finish_error()) std::rethrow_exception(target->finish_error());
-}
 }  // namespace quixote::detail::csv
 
 namespace quixote {
@@ -530,6 +506,25 @@ void WriteCsv(const Query& query, const std::string& path, CsvWriteOptions optio
 }
 
 void WriteCsv(const Query& query, std::shared_ptr<OutputFile> file, CsvWriteOptions options, ExecutionOptions execution) {
-  detail::csv::WriteToFile(query, std::move(file), options, std::move(execution), true);
+  if (!file) throw EngineError(ErrorCode::Invalid, "WriteCsv needs a file");
+  execution.profile = false;  // Nobody would get it, and it could fail after the file is finished.
+  std::shared_ptr<detail::HostWriteFile> target;
+  std::exception_ptr error;
+  try {
+    if (options.overwrite) throw EngineError(ErrorCode::Invalid, "overwrite is only for a CSV file with a path");
+    // This thread waits for the write, which a thread of the runtime must not. Known before the write starts, or
+    // Abandon() could run beside a call of the file.
+    detail::RuntimeAccess::CheckExternal(detail::QueryAccess::Data(query).binding);
+    target = std::make_shared<detail::HostWriteFile>(*file, detail::kCsvFile);
+    detail::csv::StartWrite(query, target, options, execution).Finish();
+  } catch (...) {
+    error = std::current_exception();
+  }
+  if (!target || !target->finish_called()) {
+    file->Abandon();
+    std::rethrow_exception(error);
+  }
+  // From here on only Finish() counts, as for WriteParquet.
+  if (target->finish_error()) std::rethrow_exception(target->finish_error());
 }
 }  // namespace quixote
