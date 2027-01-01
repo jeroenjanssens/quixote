@@ -5,11 +5,30 @@ machines = ["epyc-7763", "ryzen-ai-9-hx-370", "m5max"]
 older = "older-results.json"
 not_in_tables = ["chdb"]
 rounds = [
-  "sets/2026-12/epyc-7763/others",
-  "sets/2026-12/epyc-7763/chdb-and-clickhouse",
-  "sets/2026-12/epyc-7763/main",
-  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1",
-  "sets/2026-12/epyc-7763/clickbench-first-runs-of-one-night",
+  "sets/2026-12-31/epyc-7763/others",
+  "sets/2026-12-31/epyc-7763/quixote",
+  "sets/2026-12/epyc-7763/others/warm-session/tpch-100-v1/others-round-1",
+  "sets/2026-12/epyc-7763/others/warm-session/tpch-100-v1/others-round-2",
+  "sets/2026-12/epyc-7763/others/warm-session/tpch-100-v2/others-round-1",
+  "sets/2026-12/epyc-7763/others/warm-session/tpch-100-v2/others-round-2",
+  "sets/2026-12/epyc-7763/others/warm-session/tpch-100-v2/others-round-3",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v1/others-round-1",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v1/others-round-2",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v2/others-round-1",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v2/others-round-2",
+  "sets/2026-12/epyc-7763/others/warm-session/clickbench-v1",
+  "sets/2026-12/epyc-7763/others/warm-session/clickbench-v2",
+  "sets/2026-12/epyc-7763/chdb-and-clickhouse/warm-session/clickbench-v1",
+  "sets/2026-12/epyc-7763/chdb-and-clickhouse/warm-session/clickbench-v2",
+  "sets/2026-12/epyc-7763/main/warm-session/clickbench-v1",
+  "sets/2026-12/epyc-7763/main/warm-session/clickbench-v2",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/warm-session/clickbench-v1",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/warm-session/clickbench-v2",
+  "sets/2026-12/epyc-7763/others/first-run",
+  "sets/2026-12/epyc-7763/chdb-and-clickhouse/first-run",
+  "sets/2026-12/epyc-7763/main/first-run",
+  "sets/2026-12/epyc-7763/clickhouse-26.12.9-and-duckdb-2.1/first-run",
+  "sets/2026-12/epyc-7763/clickbench-first-runs-of-one-night/first-run",
   "sets/2026-12-31/ryzen-ai-9-hx-370/others",
   "sets/2026-12-31/ryzen-ai-9-hx-370/quixote",
   "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/warm-session/tpch-100-v1",
@@ -20,16 +39,30 @@ rounds = [
   "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/warm-session/tpch-100-v2",
   "sets/2026-12/ryzen-ai-9-hx-370/main/warm-session/tpch-100-v1",
   "sets/2026-12/ryzen-ai-9-hx-370/main/warm-session/tpch-100-v2",
-  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/first-run",
-  "sets/2026-12/ryzen-ai-9-hx-370/others/first-run",
-  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/first-run",
-  "sets/2026-12/ryzen-ai-9-hx-370/main/first-run",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/clickhouse-26.12.9-and-duckdb-2.1/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/others/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/others/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/chdb-and-clickhouse/first-run/tpch-100-v2",
+  "sets/2026-12/ryzen-ai-9-hx-370/main/first-run/tpch-100-v1",
+  "sets/2026-12/ryzen-ai-9-hx-370/main/first-run/tpch-100-v2",
   "sets/2026-12-31/m5max/others",
   "sets/2026-12-31/m5max/quixote"
 ]
 
 [[earlier]]
 machine = "epyc-7763"
+condition = "warm-session"
+data = ["clickbench"]
+main = "f403a6a86ff168418675f6b49e0a6686153afda2"
+also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
+version = "0.6.0"
+
+[[earlier]]
+machine = "epyc-7763"
+condition = "first-run"
+data = ["tpch-100", "clickbench"]
 main = "f403a6a86ff168418675f6b49e0a6686153afda2"
 also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
 version = "0.6.0"
@@ -45,7 +78,7 @@ version = "0.6.0"
 [[earlier]]
 machine = "ryzen-ai-9-hx-370"
 condition = "first-run"
-data = ["tpch-100", "tpch-10", "tpch-1", "clickbench"]
+data = ["tpch-100"]
 main = "f403a6a86ff168418675f6b49e0a6686153afda2"
 also = ["4bed95e738982226049b76664ff9f8ba8155d4ba"]
 version = "0.6.0"

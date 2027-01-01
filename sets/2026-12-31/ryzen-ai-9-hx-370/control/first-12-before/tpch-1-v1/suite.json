@@ -1,0 +1,142 @@
+{
+  "runs": [
+    {
+      "engine": "duckdb-metadata-cache",
+      "threads": 12,
+      "command": [
+        "numactl",
+        "--physcpubind=0,1,2,3,4,5,6,7,8,9,10,11",
+        "--membind=0",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/first_run.py",
+        "--data-dir",
+        "build/tpch-data/sf1",
+        "--queries",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22",
+        "--runs",
+        "3",
+        "--out",
+        "build/sweeps/control/first-12-before/tpch-1-v1/duckdb-metadata-cache-12t-first-run.tmp.json",
+        "--",
+        "uv",
+        "run",
+        "--no-project",
+        "benchmarks/tpch/bench_duckdb.py",
+        "--data-dir",
+        "build/tpch-data/sf1",
+        "--threads",
+        "12",
+        "--configuration",
+        "duckdb-metadata-cache"
+      ],
+      "env": {},
+      "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "monitored_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "watched": "socket",
+      "capacity_cpus": 12,
+      "environment": {
+        "cpu_governor": "powersave",
+        "cpu_boost": "1",
+        "cpu_clock_driver": "amd-pstate-epp",
+        "cpu_energy_preference": "balance_performance",
+        "smt": "on",
+        "transparent_hugepages": "always [madvise] never",
+        "cpu_clock_ranges_mhz": [
+          [
+            605,
+            3289
+          ],
+          [
+            605,
+            5158
+          ]
+        ],
+        "temporary_directory": "build/tmp",
+        "temporary_file_system": "ext4"
+      },
+      "started_utc": "2027-01-01T00:56:49Z",
+      "background_cpus_before": null,
+      "result": "duckdb-metadata-cache-12t-first-run.json",
+      "sha256": "c1a7c8f7e701f8ae0e3b681097b3a1e8f453c173ed14f4d8fa327ba0dc7549a9",
+      "wall_s": 18.787,
+      "disk_read_bytes": 62312448,
+      "loadavg_before": [
+        4.74,
+        8.17,
+        9.62
+      ],
+      "loadavg_after": [
+        4.88,
+        7.95,
+        9.52
+      ],
+      "benchmark_cpu_s": 42.326,
+      "other_cpu_s": 0.955,
+      "shared": true,
+      "elapsed_s": 19.9
+    }
+  ],
+  "condition": "first-run",
+  "data_scale": "1",
+  "dataset_sha256": "29641ce6a23e6b36526647272eabda52c7ed6964b5ba89fb575320bb8bba32f9",
+  "files_sha256": "b286a24334b91e803ee5edf29eb415b6d62df47239997eede184bdddbc243b89",
+  "manifest_sha256": "53821d0404aa39428ce89352ec387883ec3e7a18210621966e390230fe8bb164",
+  "rewrite": null,
+  "source": {
+    "commit": "3f960bec1ccfea1fb50b2c54a4c717fd363bf164",
+    "dirty": false
+  },
+  "host": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "cpu_model": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "visible_cpus": 24,
+    "python": "3.14.4"
+  },
+  "pin": "physical",
+  "numa_node": 0,
+  "timed_runs": 3,
+  "io_threads": "default",
+  "memory_limit": "default",
+  "query_memory_limit": "default"
+}

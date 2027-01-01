@@ -1,11 +1,12 @@
 # The set for Quixote 0.7.2 and 0.8.0, from 29 December 2026 to 1 January 2027
 
 [How we benchmark](https://github.com/kenn-io/quixote/blob/main/docs/benchmarking.md) says how we measure. Nothing in the result files is changed.
-Version 0.8.0 came out while we measured 0.7.2. So the laptop has 0.7.2, and the mini-PC has 0.8.0. The server follows with 0.8.0, and so does the rest of the mini-PC.
+Version 0.8.0 came out while we measured 0.7.2. So the laptop has 0.7.2, and the server and the mini-PC have 0.8.0. Two parts follow: first runs and
+ClickBench on the server, and TPC-H SF 100 on the mini-PC.
 
 | | |
 | --- | --- |
-| Quixote | the packages on PyPI: 0.7.2, commit `0b897f46`, on the laptop, and 0.8.0, commit `3f960bec`, on the mini-PC |
+| Quixote | the packages on PyPI: 0.7.2, commit `0b897f46`, on the laptop, and 0.8.0, commit `3f960bec`, on the server and the mini-PC |
 | DuckDB | 2.0.1, and the development build 2.1.0.dev2612211253 |
 | ClickHouse local | 26.12.11.7 |
 | DataFusion | 56.0.0 |
@@ -13,6 +14,19 @@ Version 0.8.0 came out while we measured 0.7.2. So the laptop has 0.7.2, and the
 
 Every engine runs in its newest stable release of 29 December 2026. In each machine's directory, `quixote/` has Quixote, `others/` has the other engines, and `control/`
 has one round of DuckDB with its cache from time to time, which shows whether the machine is as fast as before. The page does not use `control/`.
+
+## The server
+
+`epyc-7763/` has the warm sessions of TPC-H SF 100 with 64, 32, 16 and 8 threads. Quixote 0.8.0 is from 1 January, 01:05 to 04:27 UTC. The other engines with 64 threads, and ClickHouse with
+fewer, are from 29 to 31 December.
+
+- **DuckDB, its development build, DataFusion and Polars with 32, 16 and 8 threads** are the rounds of 24 to 28 December in [`sets/2026-12`](../2026-12), with the same versions. ClickHouse ran again,
+  because its version is new. [`older-results.json`](../../older-results.json) lists the results there that no longer count.
+- **The control.** DuckDB with its cache ran once before and once after each part. It took between 0.1% less and 1.0% more time than the results here. So the server was, if anything, a little
+  slower for Quixote. With 64 threads and the `v1` files both of its runs came after Quixote, because other programs had disturbed the first tries before it.
+- **ClickHouse, Q9 with 16 threads and the `v1` files.** Two of five sessions took 88.8 and 88.9 s, and the others 77.4 to 77.7 s. The difference is Q9 alone, 16.3 instead of 5.0 s. All five count.
+- **DataFusion** ran a fourth round with 64 threads, because its first three were more than 5% apart.
+- **Other programs** used 0.1 processors beside Quixote in the median, and 0.2 at most. Runs with more beside them were measured again.
 
 ## The laptop
 
@@ -31,12 +45,15 @@ has one round of DuckDB with its cache from time to time, which shows whether th
 
 ## The mini-PC
 
-`ryzen-ai-9-hx-370/` has the warm sessions of ClickBench and TPC-H SF 10 and SF 1. The other engines are from the night of 29 to 30 December, in turns, beside Quixote 0.7.0, whose results are in
+`ryzen-ai-9-hx-370/` has ClickBench and TPC-H SF 10 and SF 1. The other engines are from the night of 29 to 30 December, in turns, beside Quixote 0.7.0, whose results are in
 [the set before](../2026-12-29). Quixote 0.8.0 is from the night of 31 December to 1 January.
 
-- **Rounds.** Three of everything. An engine whose rounds were more than 5% apart ran one more: Quixote SQL and ClickHouse on TPC-H SF 1.
-- **The control.** DuckDB with its cache ran three more times beside Quixote, and on ClickBench ClickHouse did as well. On ClickBench they took
+- **Rounds.** Three of everything. An engine whose rounds were more than 5% apart ran one more: Quixote SQL and ClickHouse on TPC-H SF 1, and DataFusion in first runs on ClickBench.
+  ClickHouse's first runs on ClickBench ran again in turns with Quixote, and all six rounds count. The two nights are 0.2% apart.
+- **The control.** DuckDB with its cache ran three more times beside Quixote, and on ClickBench ClickHouse did as well. In warm sessions on ClickBench they took
   between 0.5% less and 2.1% more time than the results here, on TPC-H between 0.1% and 2.1% more. So the machine was a little slower for Quixote than for the others, and no engine's place
-  depends on that: the next one is at least 15% behind.
+  depends on that: the next one is at least 15% behind. In first runs they were within 1.6%, and on both sides.
+- **DataFusion's second round of first runs on ClickBench with the `v2` files** took 51.0 s, and the others 43 s. It read 159 GB from the disk then, and DuckDB, ClickHouse and
+  the development build of DuckDB read from the disk in the same half hour, too. We do not know what took the memory. The round counts like every other.
 - **The machine** has no swap space since 28 December. It had 8 GB in the set of 0.6.0.
-- **First runs, and TPC-H SF 100,** follow.
+- **TPC-H SF 100** follows.
