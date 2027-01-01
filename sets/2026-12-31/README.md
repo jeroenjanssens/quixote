@@ -1,11 +1,11 @@
-# The set for Quixote 0.7.2, from 29 to 31 December 2026
+# The set for Quixote 0.7.2 and 0.8.0, from 29 December 2026 to 1 January 2027
 
 [How we benchmark](https://github.com/kenn-io/quixote/blob/main/docs/benchmarking.md) says how we measure. Nothing in the result files is changed.
-The laptop is complete. The server and the mini-PC follow.
+Version 0.8.0 came out while we measured 0.7.2. So the laptop has 0.7.2, and the mini-PC has 0.8.0. The server follows with 0.8.0, and so does the rest of the mini-PC.
 
 | | |
 | --- | --- |
-| Quixote | 0.7.2, the package on PyPI, commit `0b897f46` |
+| Quixote | the packages on PyPI: 0.7.2, commit `0b897f46`, on the laptop, and 0.8.0, commit `3f960bec`, on the mini-PC |
 | DuckDB | 2.0.1, and the development build 2.1.0.dev2612211253 |
 | ClickHouse local | 26.12.11.7 |
 | DataFusion | 56.0.0 |
@@ -28,3 +28,15 @@ has one round of DuckDB with its cache from time to time, which shows whether th
 - **ClickHouse and its last version.** 26.12.11.7 takes longer on this laptop than 26.12.9.19 over the `v2` files of TPC-H.
   [We ran both in turns](../../investigations/2026-12-31-clickhouse-26.12.9-and-26.12.11-on-a-laptop).
 - **Other programs** used 0.1 to 0.3 processors in the median, and 1.2 to 1.3 during SF 1. The files named `.failed.json` are runs with more beside them. We measured those again.
+
+## The mini-PC
+
+`ryzen-ai-9-hx-370/` has the warm sessions of ClickBench and TPC-H SF 10 and SF 1. The other engines are from the night of 29 to 30 December, in turns, beside Quixote 0.7.0, whose results are in
+[the set before](../2026-12-29). Quixote 0.8.0 is from the night of 31 December to 1 January.
+
+- **Rounds.** Three of everything. An engine whose rounds were more than 5% apart ran one more: Quixote SQL and ClickHouse on TPC-H SF 1.
+- **The control.** DuckDB with its cache ran three more times beside Quixote, and on ClickBench ClickHouse did as well. On ClickBench they took
+  between 0.5% less and 2.1% more time than the results here, on TPC-H between 0.1% and 2.1% more. So the machine was a little slower for Quixote than for the others, and no engine's place
+  depends on that: the next one is at least 15% behind.
+- **The machine** has no swap space since 28 December. It had 8 GB in the set of 0.6.0.
+- **First runs, and TPC-H SF 100,** follow.
