@@ -229,6 +229,7 @@ class InOrderInput final : public CsvInput {
     if (check_) check_();
   }
   bool InOrder() const override { return true; }
+  bool ReadOnce() const override { return !open_; }
 
   std::string Head(uint64_t bytes) override {
     std::lock_guard lock(mutex_);

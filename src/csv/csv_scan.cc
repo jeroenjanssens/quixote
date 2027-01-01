@@ -1277,6 +1277,7 @@ class Plan final : public ScanPlan {
   const char* ProfileName() const override { return "CsvScan"; }
   // A pipe's writer can take as long as the application's reads: the stage tells the scan when to stop.
   bool ReadsHostFiles() const override { return planned_->in_order; }
+  bool WaitsForOthers() const override { return planned_->input->ReadOnce(); }
   bool KeepsOrderWithin(uint64_t) const override { return false; }
   std::unique_ptr<ScanState> Open(std::shared_ptr<QueryBudget> budget, const ScanProjection& projection, size_t contexts,
                                   std::span<const ScanKeyFilter>) const override {

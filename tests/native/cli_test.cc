@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -297,8 +298,11 @@ int main(int argc, char** argv) {
       const auto rows = (folder / "hashes.csv").string();
       Expect(Sql("COPY (SELECT md5(range::VARCHAR) AS h FROM range(1000000)) TO '" + rows + "'"), 0, "", "hashes");
       CHECK(std::system(("gzip -1 -k -f '" + rows + "'").c_str()) == 0);
-      const std::string from_pipe = "cat '" + rows + "' | TMPDIR='" + locked.string() + "' '" + program + "' --threads 2 --memory-limit 320MB -c \"SELECT count(*) AS n FROM (SELECT h FROM '/dev/stdin' ORDER BY h)\" > '" + rows + ".n'";
-      CHECK(std::system(from_pipe.c_str()) == 0);
+      std::ostringstream text;
+      text << std::ifstream(rows, std::ios::binary).rdbuf();
+      Expect(Start({.args = {"--threads", "2", "--memory-limit", "320MB", "-c",
+                             "SELECT count(*) AS n FROM (SELECT h FROM '/dev/stdin' ORDER BY h)"},
+                    .input = text.str(), .env = {"TMPDIR=" + locked.string()}}), 0, "n\n1000000\n", "a sort of a pipe");
       Expect(Start({.args = {"--threads", "2", "--memory-limit", "320MB", "-c",
                              "SELECT count(*) AS n FROM (SELECT h FROM '" + rows + ".gz' ORDER BY h)"},
                     .env = {"TMPDIR=" + locked.string()}}), 0, "n\n1000000\n", "a sort of a compressed file");

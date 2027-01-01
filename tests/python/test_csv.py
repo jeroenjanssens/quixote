@@ -2,6 +2,8 @@
 file, and the errors."""
 
 import csv
+import gzip
+import hashlib
 import subprocess
 import sys
 
@@ -93,6 +95,18 @@ def test_scan_csv_reads_a_glob_and_a_directory(tmp_path):
         empty.mkdir()
         with pytest.raises(OSError, match="no .csv files"):
             session.scan_csv(empty)
+
+
+def test_a_sort_of_a_compressed_file_can_use_as_much_memory_as_one_of_a_plain_file(tmp_path):
+    plain, packed = tmp_path / "t.csv", tmp_path / "t.csv.gz"
+    plain.write_text("h\n" + "".join(f"{hashlib.md5(str(i).encode()).hexdigest()}\n" for i in range(300_000)))
+    packed.write_bytes(gzip.compress(plain.read_bytes(), 1))
+    session = qe.Session(make_runtime(cpu_threads=2, memory_limit="96 MiB", spill_directory=tmp_path))
+    for path in (plain, packed):
+        result = session.sql(f"SELECT h FROM '{path}' ORDER BY h").collect(profile=True)
+        assert pa.table(result).num_rows == 300_000
+        # More than the quarter with which it begins.
+        assert result.profile.memory_limit > 24 << 20, path.name
 
 
 def test_sql_reads_csv_files(tmp_path):

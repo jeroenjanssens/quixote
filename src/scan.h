@@ -282,6 +282,9 @@ class ScanPlan {
   // Whether the application reads any of the files, or another reads them that can wait as long, such as the writer of
   // a pipe. Then a stage tells its ScanState when to stop.
   virtual bool ReadsHostFiles() const { return false; }
+  // Whether the scan can end only after something that the engine does not control, which may wait for another query. See
+  // CallsApplication().
+  virtual bool WaitsForOthers() const { return ReadsHostFiles(); }
   // Whether not more contexts read than there is memory for.
   virtual bool CountsReaders() const { return false; }
   // Two execution-local views may reuse pages when the first scan feeds the

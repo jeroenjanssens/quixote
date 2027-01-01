@@ -46,6 +46,8 @@ class CsvInput {
 
   // Whether the input is read only in order, from the start. Such input has no size, and size and Read are not used.
   virtual bool InOrder() const { return false; }
+  // Of input read in order: whether that works only once, as with a pipe, whose writer can take as long as it likes.
+  virtual bool ReadOnce() const { return false; }
   // Of input read in order: its first `bytes` bytes, fewer only if it ends before. Planning may ask again, for any
   // number of bytes, until Start. Input that can be read only once keeps them for Start; other input keeps nothing.
   virtual std::string Head(uint64_t bytes);
