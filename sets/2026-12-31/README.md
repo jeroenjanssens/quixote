@@ -2,7 +2,7 @@
 
 [How we benchmark](https://github.com/kenn-io/quixote/blob/main/docs/benchmarking.md) says how we measure. Nothing in the result files is changed.
 Version 0.8.0 came out while we measured 0.7.2. So the laptop has 0.7.2, and the server and the mini-PC have 0.8.0. Two parts follow:
-ClickBench on the server, and TPC-H SF 100 on the mini-PC.
+the first runs of ClickBench on the server, and TPC-H SF 100 on the mini-PC.
 
 | | |
 | --- | --- |
@@ -28,6 +28,18 @@ ClickHouse with fewer, are from 29 to 31 December.
 - **ClickHouse, Q9 with 16 threads and the `v1` files.** Two of five sessions took 88.8 and 88.9 s, and the others 77.4 to 77.7 s. The difference is Q9 alone, 16.3 instead of 5.0 s. All five count.
 - **DataFusion** ran a fourth round with 64 threads, because its first three were more than 5% apart.
 - **Other programs** used 0.1 processors beside Quixote in the median, and 0.2 at most, in both kinds of runs. Runs with more beside them were measured again.
+
+**ClickBench** has warm sessions with 64, 32, 16 and 8 threads, all of Quixote and ClickHouse from 1 January, 09:00 to 12:33 UTC.
+
+- **With 64 threads, all engines ran that morning.** The other engines had their rounds on 30 December already. Then the control missed its limit of 1%: over the `v1` files, ClickHouse took 2.0, 1.3 and 2.0% more
+  time beside Quixote than in those rounds. So all of them ran again right after Quixote, from 10:37 to 11:09 UTC. We had decided before that only these rounds count, whatever they say.
+  In the median of their rounds, they took between 0.5% less and 1.9% more time than on 30 December. Those are in `others-30-december/`, and [`older-results.json`](../../older-results.json) says why they do not count. They also have the
+  comparisons with the engines' own clients and the counts of file reads, which we did not repeat. The pages take both from the mini-PC.
+- **Quixote ran once more after the others,** to see whether the server had changed since. It took 0.6% less time over the `v1` files and 1.4% more over the `v2` files than in its own three rounds
+  (`control/warm-64-quixote-again/`).
+- **With 32, 16 and 8 threads,** Quixote and ClickHouse took turns, two rounds each. DuckDB, its development build and DataFusion keep their rounds of 24 to 28 December, with the same versions. DuckDB with its cache ran
+  before and after each part, and took between 0.6% less and 0.2% more time than in those rounds.
+- **Other programs** used 0.1 processors beside an engine in the median, and 0.3 at most.
 
 ## The laptop
 
