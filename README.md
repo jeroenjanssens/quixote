@@ -10,8 +10,12 @@ Result files stay off `main` and off code branches. A script writes every number
 git fetch origin benchmark-data
 git worktree add build/benchmark-data benchmark-data
 uv run --no-sync python scripts/publish_benchmarks.py collect build/benchmark-data
-uv run --no-sync python scripts/publish_benchmarks.py write
+# Commit benchmarks.json with its results, and push.
+uv run --no-sync python scripts/publish_benchmarks.py write build/benchmark-data
 ```
+
+`benchmarks.json` has every number of the pages. Each page links to it in the commit that it was made from, so this
+branch is never rewritten.
 
 ## What is here
 
