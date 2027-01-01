@@ -270,6 +270,14 @@ class Parser {
     return stmts;
   }
 
+  // A type written as text, such as 'DECIMAL(10, 2)' in read_csv's types.
+  Type ParseWholeType() {
+    if (AtEof()) Fail({0, text_.get()}, "expected a type");
+    Type type = ParseType();
+    if (!AtEof()) Fail(Peek().pos, "unexpected trailing token in a type: " + Describe(Peek()));
+    return type;
+  }
+
   StatementAst ParseSingle() {
     while (MatchSym(";")) {}
     if (AtEof()) Fail({0, text_.get()}, "empty SQL statement");
@@ -764,11 +772,13 @@ class Parser {
       ExpectSym(")");
     }
     if (names_format) return c;
+    ChooseCopyFormat(c);
+    if (c.format == "csv") return c;
     // Nobody looks for a Parquet file behind such a name. Whoever wants one says so.
     if (const auto kind = detail::OtherKindOfFile(c.path); kind == "a Vortex file")
       Fail(path_at, "'" + c.path + "' is the name of a Vortex file, and COPY writes Parquet. Write (FORMAT VORTEX) behind it", ErrorCode::Invalid);
     else if (!kind.empty())
-      Fail(path_at, "'" + c.path + "' is the name of " + std::string(kind) + ", and COPY writes only Parquet and Vortex. Write (FORMAT PARQUET) behind it for a Parquet file with this name",
+      Fail(path_at, "'" + c.path + "' is the name of " + std::string(kind) + ", which COPY writes only as it is told. Write (FORMAT CSV) behind it for CSV, or (FORMAT PARQUET) for a Parquet file with this name",
            ErrorCode::NotImplemented);
     return c;
   }
@@ -777,17 +787,27 @@ class Parser {
   // statement and before a file is opened: an option taken for another one could replace a file that should stay. Returns
   // whether FORMAT is among them.
   bool ParseCopyOptions(CopyAst& c) {
+    auto& o = c.options;
     std::vector<std::string> given;
-    Position format_at, compression_at, level_at;
+    Position format_at, compression_at, level_at, csv_at;
+    std::string csv_option;  // The first option that only CSV takes, as it is written.
     do {
       const Position p = Peek().pos;
-      const auto opt = detail::FoldAscii(ParseIdent());
-      if (opt != "format" && opt != "compression" && opt != "compression_level" && opt != "overwrite")
-        Fail(p, "unsupported COPY option: " + opt, ErrorCode::NotImplemented);
+      const auto written = detail::FoldAscii(ParseIdent());
+      // DuckDB's other names of the delimiter.
+      const std::string opt = written == "delim" || written == "sep" ? "delimiter" : written;
+      if (opt != "format" && opt != "compression" && opt != "compression_level" && opt != "overwrite" &&
+          opt != "header" && opt != "delimiter")
+        Fail(p, "unsupported COPY option: " + written, ErrorCode::NotImplemented);
       if (std::ranges::find(given, opt) != given.end()) Fail(p, "COPY has the option " + opt + " twice");
       given.push_back(opt);
-      if (opt == "overwrite" && (AtSym(",") || AtSym(")"))) {
-        c.overwrite = true;
+      if ((opt == "header" || opt == "delimiter") && csv_option.empty()) {
+        csv_at = p;
+        csv_option = UpperAscii(written);
+      }
+      if ((opt == "overwrite" || opt == "header") && (AtSym(",") || AtSym(")"))) {
+        if (opt == "overwrite") o.overwrite = true;
+        else o.header = true;
         continue;
       }
       const auto& t = Peek();
@@ -796,32 +816,61 @@ class Parser {
         int level = 0;
         if (t.kind != TokKind::Number || std::from_chars(t.text.data(), end, level).ptr != end)
           Fail(t.pos, "expected an integer for COMPRESSION_LEVEL");
-        c.compression_level = level;
+        o.compression_level = level;
         level_at = t.pos;
-      } else if (opt == "overwrite") {
+      } else if (opt == "overwrite" || opt == "header") {
         const bool word = t.kind == TokKind::String || t.kind == TokKind::Ident || t.kind == TokKind::QuotedIdent || t.kind == TokKind::Number;
-        if (!word || !detail::ParseSqlBoolean(t.text, c.overwrite)) Fail(t.pos, "OVERWRITE is true or false, not " + Describe(t));
+        bool value = false;
+        if (!word || !detail::ParseSqlBoolean(t.text, value))
+          Fail(t.pos, UpperAscii(opt) + " is true or false, not " + Describe(t));
+        if (opt == "overwrite") o.overwrite = value;
+        else o.header = value;
+      } else if (opt == "delimiter") {
+        // '\t' is a tab, as in DuckDB.
+        const std::string text = t.kind == TokKind::String && t.text == "\\t" ? "\t" : t.text;
+        if (t.kind != TokKind::String || text.size() != 1 || text[0] == '"' || text[0] == '\n' || text[0] == '\r')
+          Fail(t.pos, "DELIMITER is one character, not " + Describe(t));
+        o.delimiter = text[0];
       } else {
         if ((t.kind != TokKind::String && t.kind != TokKind::Ident && t.kind != TokKind::QuotedIdent) || t.text.empty())
           Fail(t.pos, "expected a name for " + std::string(opt == "format" ? "FORMAT" : "COMPRESSION") + ", got " + Describe(t));
-        (opt == "format" ? c.format : c.compression) = detail::FoldAscii(t.text);
+        (opt == "format" ? c.format : o.compression) = detail::FoldAscii(t.text);
         (opt == "format" ? format_at : compression_at) = t.pos;
       }
       Advance();
     } while (MatchSym(","));
     // The options can stand in any order, so what they mean together is known only now.
-    if (!detail::KnownFileFormat(c.format))
-      Fail(format_at, "COPY only supports FORMAT PARQUET or FORMAT VORTEX", ErrorCode::NotImplemented);
+    const bool names_format = std::ranges::find(given, "format") != given.end();
+    ChooseCopyFormat(c);
+    if (!detail::KnownWriteFormat(c.format))
+      Fail(format_at, "COPY supports FORMAT PARQUET, CSV or VORTEX", ErrorCode::NotImplemented);
+    if (c.format != "csv" && !csv_option.empty())
+      Fail(csv_at, detail::FileFormatLabel(c.format) + " files do not take the COPY option " + csv_option);
     if (c.format != "parquet") {
-      if (!c.compression.empty() || c.compression_level)
-        Fail(c.compression.empty() ? level_at : compression_at, detail::FileFormatLabel(c.format) + " files do not take a COPY compression option");
-      return true;
+      if (!o.compression.empty() || o.compression_level)
+        Fail(o.compression.empty() ? level_at : compression_at, detail::FileFormatLabel(c.format) + " files do not take a COPY compression option");
+      return names_format;
     }
-    const auto codec = c.compression.empty() ? ParquetCompression::Zstd : detail::ParquetCodec(c.compression);
-    if (!codec) Fail(compression_at, "unknown Parquet compression: " + c.compression);
-    if (c.compression_level)
-      if (const auto wrong = detail::WrongParquetLevel(*codec, *c.compression_level); !wrong.empty()) Fail(level_at, wrong);
-    return std::ranges::find(given, "format") != given.end();
+    const auto codec = o.compression.empty() ? ParquetCompression::Zstd : detail::ParquetCodec(o.compression);
+    if (!codec) Fail(compression_at, "unknown Parquet compression: " + o.compression);
+    if (o.compression_level)
+      if (const auto wrong = detail::WrongParquetLevel(*codec, *o.compression_level); !wrong.empty()) Fail(level_at, wrong);
+    return names_format;
+  }
+
+  static std::string UpperAscii(std::string text) {
+    for (auto& c : text)
+      if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return text;
+  }
+
+  // Without FORMAT, a path that ends in .csv or .txt is CSV, and one that ends in .tsv is CSV with a tab. Any other is
+  // Parquet, as before.
+  static void ChooseCopyFormat(CopyAst& c) {
+    const auto dot = c.path.find_last_of("./\\");
+    const auto extension = dot == std::string::npos || c.path[dot] != '.' ? std::string() : detail::FoldAscii(c.path.substr(dot));
+    if (c.format.empty()) c.format = extension == ".csv" || extension == ".txt" || extension == ".tsv" ? "csv" : "parquet";
+    if (c.format == "csv" && extension == ".tsv" && !c.options.delimiter) c.options.delimiter = '\t';
   }
 
   ShowTablesAst ParseShow() {
@@ -843,6 +892,7 @@ class Parser {
       from->kind = TableRefKind::TableFunc;
       from->pos = p;
       from->name = "read_parquet";
+      from->from_path = true;
       auto arg = Node(ExprKind::String, p);
       arg.text = Advance().text;
       from->func_args.push_back(std::move(arg));
@@ -1015,7 +1065,7 @@ class Parser {
     return q;
   }
 
-  // EXCLUDE and REPLACE after a star, each with a parenthesized list or one entry.
+  // EXCLUDE, REPLACE and RENAME after a star, in that order, each with a parenthesized list or one entry.
   void ParseStarModifiers(SelectItemAst& item) {
     auto parse_list = [&](auto&& entry) {
       if (!MatchSym("(")) return entry();
@@ -1027,18 +1077,17 @@ class Parser {
       if (!listed.insert(detail::FoldAscii(qualifier) + '\0' + detail::FoldAscii(name)).second)
         Fail(pos, "column '" + name + "' is listed twice after *");
     };
-    if (MatchKw("exclude")) {
-      parse_list([&]() {
-        auto col = Node(ExprKind::Column, Peek().pos);
+    auto column = [&]() {
+      auto col = Node(ExprKind::Column, Peek().pos);
+      col.text = ParseIdent();
+      if (MatchSym(".")) {
+        col.qualifier = std::move(col.text);
         col.text = ParseIdent();
-        if (MatchSym(".")) {
-          col.qualifier = std::move(col.text);
-          col.text = ParseIdent();
-        }
-        check_new(col.pos, col.qualifier, col.text);
-        item.exclude.push_back(std::move(col));
-      });
-    }
+      }
+      check_new(col.pos, col.qualifier, col.text);
+      return col;
+    };
+    if (MatchKw("exclude")) parse_list([&]() { item.exclude.push_back(column()); });
     if (MatchKw("replace")) {
       parse_list([&]() {
         item.expr.args.push_back(ParseExpr());
@@ -1048,6 +1097,13 @@ class Parser {
         check_new(pos, "", item.replace.back());
       });
       FinalizeExpr(item.expr);
+    }
+    if (MatchKw("rename")) {
+      parse_list([&]() {
+        item.rename.push_back(column());
+        ExpectKw("as");
+        item.rename_to.push_back(ParseIdent());
+      });
     }
   }
 
@@ -1535,6 +1591,7 @@ class Parser {
       ref->kind = TableRefKind::TableFunc;
       ref->pos = p;
       ref->name = "read_parquet";
+      ref->from_path = true;
       auto arg = Node(ExprKind::String, p);
       arg.text = Advance().text;
       ref->func_args.push_back(std::move(arg));
@@ -1558,7 +1615,7 @@ class Parser {
       if (!AtSym(")")) {
         do {
           const auto pos = Peek().pos;
-          if (auto name = ParseArgumentName(ref->name == "read_parquet"); !name.empty()) {
+          if (auto name = ParseArgumentName(ref->name == "read_parquet" || ref->name == "read_csv"); !name.empty()) {
             ref->arg_names.resize(ref->func_args.size());
             ref->arg_names.push_back({std::move(name), pos});
           } else if (!ref->arg_names.empty()) {
@@ -3065,6 +3122,12 @@ StatementAst ParseStatement(std::shared_ptr<const SqlText> text, HostAggregateNa
 
 StatementAst ParseStatement(std::string_view sql, HostAggregateNames host_aggregates) {
   return ParseStatement(std::make_shared<const SqlText>(std::string(sql)), std::move(host_aggregates));
+}
+
+Type ParseTypeText(std::string_view text) {
+  auto sql = std::make_shared<const SqlText>(std::string(text));
+  auto tokens = Tokenize(*sql);
+  return Parser(std::move(sql), std::move(tokens), {}).ParseWholeType();
 }
 
 StatementAst ParseAgain(const StatementAst& statement, HostAggregateNames host_aggregates, const LimitValues& limits) {

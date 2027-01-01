@@ -63,15 +63,21 @@ struct alignas(64) TaskQueue {
 
 class ThreadPool final : public Executor {
  public:
-  explicit ThreadPool(std::size_t count)
-      : locals_(count), workers_(std::make_unique<std::vector<std::optional<Worker>>>(count)),
+  ThreadPool(std::size_t count, bool grows)
+      : grows_(grows), locals_(count), workers_(std::make_unique<std::vector<std::optional<Worker>>>(count)),
         park_(std::make_unique<ParkState>()) {
     if (count == 0) throw std::invalid_argument("pool capacity must be positive");
     injection_.slots.resize(count);
     for (auto& queue : locals_) queue.slots.resize(std::min<std::size_t>(4, count));
-    uncreated_ = count;
-    for (std::size_t i = 0; i < (tree ? std::min<std::size_t>(2, count) : count); ++i) Create(i);
-    for (auto n = uncreated_.load(); n; n = uncreated_.load()) uncreated_.wait(n);
+    if (grows) {
+      uncreated_ = 1;
+      Create(0);
+    } else {
+      stage_ = kAll;
+      uncreated_ = count;
+      for (std::size_t i = 0; i < (tree ? std::min<std::size_t>(2, count) : count); ++i) Create(i);
+    }
+    WaitUntilCreated();
     if (create_error_) {
       Close();
       std::rethrow_exception(create_error_);
@@ -96,6 +102,7 @@ class ThreadPool final : public Executor {
       std::lock_guard lock(park_->mutex);
       park_->ready.notify_one();
     }
+    if (stage_.load() < kAll) Grow();
     return true;
   }
   std::size_t capacity() const noexcept override { return locals_.size(); }
@@ -131,6 +138,9 @@ class ThreadPool final : public Executor {
         queued_.fetch_or(closed_bit);
         park_->ready.notify_all();
       }
+      // Nobody begins to create more threads now. Those that are being created are joined too.
+      stage_ = kAll;
+      WaitUntilCreated();
       for (auto& worker : *workers_)
         if (worker) worker->Join();
     });
@@ -153,18 +163,47 @@ class ThreadPool final : public Executor {
   static constexpr bool tree = false;
 #endif
 
+  // The first of the two workers that worker `index` creates, or the capacity if it creates none. Those that start one by
+  // one create none, and the one after them is the root of all others.
+  std::size_t FirstChild(std::size_t index) const noexcept {
+    if (grows_) return index < kAll ? capacity() : std::min(2 * (index - kAll) + 1 + kAll, capacity());
+    return tree ? std::min(2 * index + 2, capacity()) : capacity();
+  }
+
+  void WaitUntilCreated() noexcept {
+    for (auto n = uncreated_.load(); n; n = uncreated_.load()) uncreated_.wait(n);
+  }
+
+  // There are as many threads as tasks, or all: no task waits for one that is still running while a thread could be
+  // started for it. A small query has a few tasks at the same time for a moment, because each submits the next before it
+  // ends. So not all threads start at the second one.
+  void Grow() noexcept {
+    for (auto stage = stage_.load(); stage < kAll && outstanding_.load() > stage + 1;) {
+      const std::size_t index = stage + 1, left = capacity() - std::min(index, capacity());
+      const auto more = index < kAll ? std::min<std::size_t>(1, left) : left;
+      uncreated_.fetch_add(more);  // Before the stage, so that Close() waits for them.
+      if (stage_.compare_exchange_strong(stage, stage + 1)) {
+        if (more) Create(index);
+        stage = stage_.load();
+      } else if (more && uncreated_.fetch_sub(more) == more) {
+        uncreated_.notify_all();
+      }
+    }
+  }
+
   void Create(std::size_t index) noexcept {
     std::size_t settled = 1;
     try {
       (*workers_)[index].emplace(Task([this, index] {
-        for (const auto next : {2 * index + 2, 2 * index + 3})
-          if (tree && next < capacity()) Create(next);
+        const auto child = FirstChild(index);
+        for (const auto next : {child, child + 1})
+          if (next < capacity()) Create(next);
         Run(index);
       }));
     } catch (...) {
       if (!create_failed_.exchange(true)) create_error_ = std::current_exception();
       // Nobody creates the workers that this one would have, nor those after them.
-      for (auto first = 2 * index + 2, width = std::size_t{2}; tree && first < capacity(); first = 2 * first + 2, width *= 2)
+      for (auto first = FirstChild(index), width = std::size_t{2}; first < capacity(); first = FirstChild(first), width *= 2)
         settled += std::min(width, capacity() - first);
     }
     if (uncreated_.fetch_sub(settled) == settled) uncreated_.notify_all();
@@ -257,6 +296,8 @@ class ThreadPool final : public Executor {
   static constexpr auto closed_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
   static thread_local ThreadPool* current_;
   static thread_local std::size_t worker_index_;
+  static constexpr unsigned kAll = 4;
+  const bool grows_;
   std::vector<TaskQueue> locals_;
   TaskQueue injection_;
   std::unique_ptr<std::vector<std::optional<Worker>>> workers_;
@@ -270,6 +311,7 @@ class ThreadPool final : public Executor {
   alignas(64) std::atomic<std::size_t> queued_{0}, outstanding_{0};
   alignas(64) std::atomic<int64_t> available_{0};
   alignas(64) std::atomic<std::size_t> parked_{0};
+  std::atomic<unsigned> stage_{0};  // How many threads more than one there are, or `kAll` for all. They may still be starting.
   std::atomic<std::size_t> uncreated_{0};
   std::atomic<bool> create_failed_{false};
   std::exception_ptr create_error_;  // Of the first creation that failed. Written before `uncreated_` counts it.
@@ -280,6 +322,9 @@ thread_local ThreadPool* ThreadPool::current_ = nullptr;
 thread_local std::size_t ThreadPool::worker_index_ = 0;
 }  // namespace
 std::unique_ptr<Executor> MakeThreadPool(std::size_t workers) {
-  return std::make_unique<ThreadPool>(workers);
+  return std::make_unique<ThreadPool>(workers, false);
+}
+std::unique_ptr<Executor> MakeGrowingThreadPool(std::size_t workers) {
+  return std::make_unique<ThreadPool>(workers, true);
 }
 }  // namespace quixote::detail

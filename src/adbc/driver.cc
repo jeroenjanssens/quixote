@@ -23,6 +23,7 @@
 #include "sancho/plan.h"
 #include "quixote/adbc.h"
 #include "quixote/interchange.h"
+#include "quixote/csv.h"
 #include "quixote/sql.h"
 #include "sql/ast.h"
 #include "sql/catalog.h"
@@ -969,12 +970,7 @@ void ReferencedBytes::Add(const ArrowArrayView& view, const ArrowArray& array) {
   if (view.dictionary && array.dictionary) Add(*view.dictionary, *array.dictionary);
 }
 
-bool ProducesRows(const sql::StatementAst& stmt) {
-  return std::holds_alternative<sql::QueryAst>(stmt.body) ||
-         std::holds_alternative<sql::ShowTablesAst>(stmt.body) ||
-         std::holds_alternative<sql::DescribeAst>(stmt.body) ||
-         (std::holds_alternative<sql::ExplainAst>(stmt.body) && !std::get<sql::ExplainAst>(stmt.body).analyze);
-}
+using sql::ProducesRows;
 
 // --------------------------------------------------------------------------
 // Ingest
@@ -1549,6 +1545,7 @@ AdbcStatusCode QxConnectionInit(AdbcConnection* connection, AdbcDatabase* databa
     conn->session = detail::CatalogAccess::NewSession(runtime, limit, catalog);
     if (usual_limit) detail::RuntimeAccess::LetQueriesGrow(*conn->session);
     conn->query_memory_limit = limit;
+    EnableCsvSql(*conn->session);
 #ifdef QUIXOTE_ADBC_PARQUET
     EnableParquetSql(*conn->session);
 #endif

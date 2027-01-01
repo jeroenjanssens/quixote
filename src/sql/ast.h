@@ -17,6 +17,7 @@
 #include "quixote/value.h"
 #include "place.h"
 #include "stack_guard.h"
+#include "sql/file_write_options.h"
 
 namespace quixote::sql {
 
@@ -227,10 +228,13 @@ struct SelectItemAst {
   // Set only by the planner, for an item without an alias whose expression it has replaced: the name of the output, which
   // came from the text. Unlike an alias, no clause of the same SELECT can mean the item by it.
   std::string label;
-  // For a star: * EXCLUDE (column, ...) REPLACE (expression AS name, ...). The
+  // For a star: * EXCLUDE (column, ...) REPLACE (expression AS name, ...) RENAME (column AS name, ...). The
   // expressions are the star's args, where every walk over the tree finds them.
   std::vector<ExprAst> exclude;
   std::vector<std::string> replace;
+  // The columns to rename, as in `exclude`, and their new names.
+  std::vector<ExprAst> rename;
+  std::vector<std::string> rename_to;
 };
 
 enum class TableRefKind : uint8_t { Table, Subquery, TableFunc, Join };
@@ -249,6 +253,7 @@ struct TableRefAst {
   // The name of an unnest that was written as range(...) or generate_series(...). Otherwise empty.
   std::string series;
   bool parenthesized = false;  // (SELECT ...) LIMIT ...: the subquery is the query itself, not a table
+  bool from_path = false;  // FROM 'file': a read_parquet whose format the planner chooses by the file
   std::vector<ExprAst> func_args;
   // f(value, name => value): one entry for each of func_args up to the last named one, without text for a
   // value by position. Empty if no argument has a name.
@@ -473,10 +478,9 @@ struct CopyAst {
   Position pos{};
   std::shared_ptr<QueryAst> query;
   std::string path;
-  std::string format = "parquet";
-  std::string compression;  // Empty: the format's default.
-  std::optional<int> compression_level;
-  bool overwrite = true;
+  // Without FORMAT, the parser chooses one by the extension of the path.
+  std::string format;
+  detail::FileWriteOptions options;
 };
 
 struct ShowTablesAst {
@@ -529,6 +533,8 @@ struct StatementAst {
 using HostAggregateNames = std::function<bool(const std::string&)>;
 StatementAst ParseStatement(std::string_view sql, HostAggregateNames host_aggregates = {});
 StatementAst ParseStatement(std::shared_ptr<const SqlText> text, HostAggregateNames host_aggregates);
+// A whole SQL type, such as "DECIMAL(10, 2)". Throws SqlError for any other text.
+Type ParseTypeText(std::string_view text);
 // The same statement with these limits.
 StatementAst ParseAgain(const StatementAst& statement, HostAggregateNames host_aggregates, const LimitValues& limits);
 std::vector<StatementAst> ParseScript(std::string_view script, HostAggregateNames host_aggregates = {});
@@ -557,6 +563,14 @@ struct BoundParam {
 // Fallback lookup for unqualified table names not found in CTEs, per-call
 // tables, or the session catalog (used by Python caller-scope lookup).
 using TableResolver = std::function<std::optional<Query>(std::string_view)>;
+
+// Whether a statement is a query whose rows its caller reads, and so can be planned with PlanStatement and streamed. Every
+// other statement runs with ExecuteStatement; EXPLAIN ANALYZE then gives its table.
+inline bool ProducesRows(const StatementAst& stmt) {
+  return std::holds_alternative<QueryAst>(stmt.body) || std::holds_alternative<ShowTablesAst>(stmt.body) ||
+         std::holds_alternative<DescribeAst>(stmt.body) ||
+         (std::holds_alternative<ExplainAst>(stmt.body) && !std::get<ExplainAst>(stmt.body).analyze);
+}
 
 Query PlanStatement(const Session& session, const StatementAst& stmt,
                     const std::map<std::string, Query>& tables,

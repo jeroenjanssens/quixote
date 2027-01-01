@@ -2,7 +2,7 @@
 type: Guide
 title: "SQL"
 description: "Run lazy SQL queries through the Python API."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-25T17:01:05Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-25T17:01:05Z" }
 ---
 
 # SQL
@@ -100,20 +100,30 @@ Run `examples/sql_parquet.py` to query two files with a glob pattern:
 --8<-- "examples/sql_parquet.py"
 ```
 
-`FROM 'path'` and `FROM read_parquet('path')` do the same. The path can be:
+`FROM 'path'` reads a Parquet file as `FROM read_parquet('path')` does, and a CSV
+file as `FROM read_csv('path')` does. A file that starts as Parquet files do is
+Parquet. A gzip file is CSV, inflated as it is read. Otherwise a `.csv`, `.tsv` or
+`.txt` file is CSV, also with `.gz` after it, and so is a stream such as
+`/dev/stdin`, gzip or not; any other file and a directory are Parquet. A glob goes by
+the extension of its pattern. `read_csv` takes DuckDB's options, such as
+`delim`, `header` and `types`, and `qe.scan_csv(path, **options)` does the same in
+Python; [CSV](csv.md) lists them. For Parquet, the path can be:
 
 - a single file: `FROM 'sales.parquet'`
 - a directory of `.parquet` files: `FROM 'sales/'`
 - a glob pattern with `*`, `?`, `[...]` or recursive `**`: `FROM 'sales/**/*.parquet'`
 
-Only `read_parquet` also takes:
+`read_parquet` and `read_csv`, but not a quoted path, also take:
 
 - a list of files, directories or globs: `FROM read_parquet(['a.parquet', 'more/*.parquet'])`
 - a string parameter: `FROM read_parquet(?)`
-- `binary_as_string => true` after the path, for files that
+
+Only `read_parquet` takes these after the path:
+
+- `binary_as_string => true`, for files that
   [do not say which columns are text](parquet.md#read-query-and-write). DuckDB's
   `binary_as_string = true` means the same.
-- `union_by_name => true` after the path, for
+- `union_by_name => true`, for
   [files whose columns differ](parquet.md#files-whose-columns-differ). A column is `NULL`
   where a file does not have it, and gets a common type.
 
@@ -201,7 +211,10 @@ each statement takes effect when it finishes; a later failure does not undo it.
 - `MERGE INTO name USING source ON condition WHEN ... THEN ...`
   (see [Change and add rows with MERGE](#change-and-add-rows-with-merge))
 - `COPY name TO 'file.parquet'` and `COPY (query) TO 'file.parquet' (FORMAT PARQUET)`, with
-  the options `COMPRESSION`, `COMPRESSION_LEVEL` and `OVERWRITE`
+  the options `COMPRESSION`, `COMPRESSION_LEVEL` and `OVERWRITE`; and
+  `COPY (query) TO 'file.csv' (FORMAT CSV)`, with `HEADER`, `DELIMITER` and `OVERWRITE`.
+  Without `FORMAT`, a path that ends in `.csv` or `.txt` gets CSV, one that ends in `.tsv`
+  gets CSV with a tab, and others get Parquet
 - `ALTER TABLE name ADD PRIMARY KEY (column, ...) NOT ENFORCED`
   (see [Declare a primary key](#declare-a-primary-key))
 - `SHOW TABLES`, `DESCRIBE name`, `DESCRIBE query`, `DESCRIBE 'file.parquet'`,
@@ -214,9 +227,8 @@ Write only one of the two.
 `COPY` replaces a file that is there already. With `(OVERWRITE FALSE)` that is an error, as
 it is by default for `sink_parquet()` in Python.
 
-`COPY` writes Parquet, or Vortex with `(FORMAT VORTEX)`. It does not go by the ending of the name as DuckDB
-does: a name such as `result.csv` or `result.json` is an error, unless you write `(FORMAT PARQUET)` behind it.
-For a CSV file, write the result with PyArrow or Polars.
+Without `FORMAT`, a name that promises another kind of file, such as `result.json` or `result.csv.gz`, is an
+error. Write `(FORMAT PARQUET)`, `(FORMAT CSV)` or `(FORMAT VORTEX)` behind it if you want that.
 
 `INSERT`, `UPDATE` and `MERGE` convert each value to its column's type as `CAST` would,
 and `INSERT` fills unlisted columns with NULL. As in PostgreSQL, the arms of a
@@ -448,10 +460,13 @@ not go together raise `TypeError`, as in `[1, 2]::VARCHAR`.
 ### Short forms
 
 - `SELECT * EXCLUDE (a, b)` leaves columns out, and `SELECT * REPLACE (upper(name)
-  AS name)` changes one in place. Both work after `t.*` too, and `EXCLUDE` comes
-  first. `EXCLUDE (t.id)` removes the column of one table only.
-- `s.*` gives each field of the struct column `s` as a column, with `EXCLUDE` and
-  `REPLACE` as after a table. In `REPLACE`, write the field with its struct:
+  AS name)` changes one in place. `SELECT * RENAME (a AS id)` gives a column
+  another name. All three work after `t.*` too, in this order. `EXCLUDE (t.id)`
+  removes the column of one table only, and `RENAME (t.id AS key)` renames it. A
+  column can be in only one of the three lists. A new name is an alias of the
+  `SELECT` list, so `WHERE`, `ORDER BY` and the rest of the query can use it.
+- `s.*` gives each field of the struct column `s` as a column, with `EXCLUDE`,
+  `REPLACE` and `RENAME` as after a table. In `REPLACE`, write the field with its struct:
   `s.* REPLACE (s.a * 10 AS a)`. If a table is called `s` too, `s.*` means the table.
 - `FROM t` selects every column, and `FROM t SELECT a WHERE b > 1` puts the
   tables first. `TABLE t` is the PostgreSQL spelling of `FROM t`.
@@ -460,7 +475,7 @@ not go together raise `TypeError`, as in `[1, 2]::VARCHAR`.
 - `REPLACE` is an error when its name fits several columns, such as the `id` of two
   joined tables. DuckDB replaces the first and drops the others.
 
-Not supported yet: `* RENAME`, `* EXCEPT (a)`, `* LIKE` and `COLUMNS(...)`.
+Not supported yet: `* EXCEPT (a)`, `* LIKE` and `COLUMNS(...)`.
 
 ### Function names
 

@@ -398,7 +398,7 @@ void MoreContextsThanParts(const std::filesystem::path& dir) {
 // steps. Nearly all rows pass the condition. A row group has 1.5 MiB, and one thread can write it with a little more than 3 MiB.
 // In the last case the query makes six more columns, of which the scan knows nothing.
 void LargerLimitsAreEnoughToo(const std::filesystem::path& dir) {
-  struct Nowhere final : parquet_write::WriteFile {
+  struct Nowhere final : WriteFile {
     void Write(std::span<const std::byte>) override {}
     void Finish() override {}
     void RequestCancel() noexcept override {}

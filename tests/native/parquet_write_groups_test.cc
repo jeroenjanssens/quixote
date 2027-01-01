@@ -53,7 +53,7 @@ struct Refusing final : BudgetState {
 };
 
 // Keeps the bytes, and can fail with one of its calls.
-struct File final : parquet_write::WriteFile {
+struct File final : WriteFile {
   void Write(std::span<const std::byte> part) override {
     if (++calls == broken) throw EngineError(ErrorCode::IO, "broken by the test");
     bytes.append(reinterpret_cast<const char*>(part.data()), part.size());

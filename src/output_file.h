@@ -5,11 +5,11 @@
 #include "quixote/file.h"
 #include "write_file.h"
 
-namespace quixote::detail::parquet_write {
+namespace quixote::detail {
 // A file of the application, which outlives the calls of this class.
 class HostWriteFile final : public WriteFile {
  public:
-  explicit HostWriteFile(OutputFile& file) : file_(file) {}
+  explicit HostWriteFile(OutputFile& file, WriteFileNames names = kParquetFile) : file_(file), names_(names) {}
   void Write(std::span<const std::byte>) override;
   void Finish() override;
   bool CallsApplication() const noexcept override { return true; }
@@ -19,8 +19,9 @@ class HostWriteFile final : public WriteFile {
   std::exception_ptr finish_error() const { return finish_error_; }
  private:
   OutputFile& file_;
+  WriteFileNames names_;
   CancelSource cancel_;
   bool finish_called_ = false;
   std::exception_ptr finish_error_;
 };
-}  // namespace quixote::detail::parquet_write
+}  // namespace quixote::detail

@@ -27,7 +27,9 @@
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #elif defined(__linux__)
+#include <linux/magic.h>
 #include <sched.h>
+#include <sys/vfs.h>
 #endif
 
 namespace quixote::detail {
@@ -434,6 +436,8 @@ CgroupMounts ParseProcSelfMountinfo(std::string_view content) {
     const auto newline = content.find('\n');
     auto line = newline == std::string_view::npos ? content : content.substr(0, newline);
     content = newline == std::string_view::npos ? std::string_view{} : content.substr(newline + 1);
+    // Most lines are of other file systems.
+    if (line.find("cgroup") == std::string_view::npos) continue;
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
     std::vector<std::string_view> tokens;
     std::size_t pos = 0;
@@ -703,7 +707,17 @@ RuntimeOptions RuntimeOptions::HostDefaults() {
   }
   detail::CgroupMounts mounts;
   bool have_mountinfo = false;
-  if (auto proc_mountinfo = detail::ReadSmallFile("/proc/self/mountinfo")) {
+  // Usually all controllers are in the second version, mounted at the usual place from its root. Then the group of this
+  // process is there. To list the mounts takes the kernel a quarter of a millisecond, much for a program that runs one
+  // small query.
+  struct statfs system{};
+  std::error_code ignored;
+  if (cgroups.v2 && !cgroups.v1_cpu && !cgroups.v1_memory && cgroups.v2->find("..") == std::string::npos &&
+      ::statfs("/sys/fs/cgroup", &system) == 0 && system.f_type == CGROUP2_SUPER_MAGIC &&
+      std::filesystem::is_directory("/sys/fs/cgroup" + *cgroups.v2, ignored)) {
+    mounts.v2.push_back({"/", "/sys/fs/cgroup"});
+    have_mountinfo = true;
+  } else if (auto proc_mountinfo = detail::ReadSmallFile("/proc/self/mountinfo")) {
     mounts = detail::ParseProcSelfMountinfo(*proc_mountinfo);
     have_mountinfo = true;
   }

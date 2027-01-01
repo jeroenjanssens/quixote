@@ -1,0 +1,74 @@
+# Each column has the narrowest type that all its values fit, and no value changes.
+
+# DuckDB reads +5 as text.
+skipif duckdb
+query
+SELECT typeof(b) AS b, typeof(i) AS i, typeof(d) AS d, typeof(day) AS day, typeof(ts) AS ts, typeof(tz) AS tz, typeof(txt) AS txt
+FROM 'tests/fixtures/csv/types.csv' LIMIT 1
+----
+b utf8   i utf8  d utf8  day utf8  ts utf8    tz utf8                   txt utf8
+BOOLEAN  BIGINT  DOUBLE  DATE      TIMESTAMP  TIMESTAMP WITH TIME ZONE  VARCHAR
+
+# DuckDB returns its own types, which sqltest prints by other names.
+skipif duckdb
+query
+SELECT b, i, d, day, ts, tz, txt FROM 'tests/fixtures/csv/types.csv' ORDER BY i
+----
+b boolean  i int64               d float64  day date32    ts timestamp(us)              tz timestamp(us, UTC)          txt utf8
+false      -9223372036854775808  -inf       1970-01-01  2024-01-02 03:04:05.123456  2024-01-02 03:04:05+00        x
+true       5                     0.5        9999-12-31  2024-01-02 03:04:00         2024-01-02 04:34:05+00        NULL
+true       9223372036854775807   1000.0     2024-02-29  2024-01-02 03:04:05         2024-01-02 03:04:05+00        007
+
+# An integer beyond 64 bits is a decimal, so it stays exact.
+query
+SELECT n FROM 'tests/fixtures/csv/big_integer.csv' ORDER BY n
+----
+n decimal128(38, 0)
+1
+9223372036854775808
+
+# An integer that a double cannot hold exactly, next to a fraction, makes the column text.
+skipif duckdb
+query
+SELECT n FROM 'tests/fixtures/csv/big_and_fraction.csv' ORDER BY n
+----
+n utf8
+0.5
+9007199254740993
+
+# Times, nanoseconds, and a date alone in a timestamp column, which is midnight.
+skipif duckdb
+query
+SELECT t, ns, day_or_time FROM 'tests/fixtures/csv/times.csv' ORDER BY t
+----
+t time64(us)     ns timestamp(ns)                 day_or_time timestamp(us)
+03:04:00         2024-01-02 03:04:05.123456789  2024-01-02 00:00:00
+23:59:59.5       2024-01-02 03:04:05.1          2024-01-02 03:04:05
+
+# A leading zero makes a number text, as in DuckDB.
+query
+SELECT zip FROM 'tests/fixtures/csv/leading_zeros.csv' ORDER BY zip
+----
+zip utf8
+01234
+98765
+
+query
+SELECT typeof(score) AS t FROM read_csv('tests/fixtures/csv/plain.csv', all_varchar = true) LIMIT 1
+----
+t utf8
+VARCHAR
+
+query
+SELECT id, typeof(id) AS t FROM read_csv('tests/fixtures/csv/plain.csv', types = {'id': 'VARCHAR'}) ORDER BY id
+----
+id utf8  t utf8
+1        VARCHAR
+2        VARCHAR
+3        VARCHAR
+
+# A value that does not fit the type it was given is an error that names its line, column and value.
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', types = {'name': 'BIGINT'})
+----
+line 2, column name: 'ada lovelace' is not a BIGINT

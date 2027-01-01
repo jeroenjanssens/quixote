@@ -346,6 +346,17 @@ print("RUNTIME_AND_VALIDATION_OK")
 '''], cwd=work)
     run("bare-parquet", [*python_command(bare / "bin/python"), "-I",
         test_dir / "standalone_parquet.py", fixtures / "consumer/numeric.parquet"], cwd=work)
+    # The quixote program in the wheel's scripts: it starts without Python, and reads CSV and Parquet.
+    program = bare / "bin/quixote"
+    (work / "cli.csv").write_text("k,v\n1,a\n2,b\n")
+    run("bare-cli", [*python_command(bare / "bin/python"), "-I", "-c", f'''
+import subprocess
+out = subprocess.run([{str(program)!r}, "-c",
+                      "SELECT sum(k) AS s FROM 'cli.csv'; SELECT count(*) AS n FROM '{fixtures / "consumer/numeric.parquet"}'"],
+                     capture_output=True, text=True, check=True).stdout
+assert out.startswith("s\\n3\\nn\\n"), out
+print("CLI_OK")
+'''], cwd=work)
     run("locked-requirements", [*EXPORT_REQUIREMENTS, "--output-file", work / "requirements.txt"])
     interop = work / "interop"
     run("interop-venv", ["uv", "venv", interop, "--python", python])

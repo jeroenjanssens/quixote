@@ -50,6 +50,7 @@ extern "C" int pthread_create(pthread_t* thread, const pthread_attr_t* attribute
 }
 #endif
 
+using quixote::detail::MakeGrowingThreadPool;
 using quixote::detail::MakeThreadPool;
 
 namespace {
@@ -72,6 +73,8 @@ void AllWorkersWork(quixote::detail::Executor& pool) {
 void EveryCountOfThreadsStarts() {
   for (std::size_t count = 1; count <= 20; ++count) AllWorkersWork(*MakeThreadPool(count));
   AllWorkersWork(*MakeThreadPool(100));
+  for (std::size_t count = 1; count <= 20; ++count) AllWorkersWork(*MakeGrowingThreadPool(count));
+  AllWorkersWork(*MakeGrowingThreadPool(100));
 }
 
 void UnusedPoolsClose() {
@@ -80,6 +83,60 @@ void UnusedPoolsClose() {
     auto pool = MakeThreadPool(count);
     pool->Close();
     pool->Close();
+    MakeGrowingThreadPool(count);
+  }
+}
+
+// It closes while its threads are being created, and every task that it accepted runs. From five tasks on, the last
+// threads are created by others while it closes.
+void GrowingPoolsClose() {
+  for (int round = 0; round < 300; ++round) {
+    std::atomic<int> ran{0};
+    const int tasks = round % 12;
+    {
+      auto pool = MakeGrowingThreadPool(16);
+      for (int i = 0; i < tasks; ++i) CHECK(pool->Submit([&] { ran.fetch_add(1); }));
+    }
+    CHECK(ran == tasks);
+  }
+}
+
+// It closes while other threads still submit, and these may be creating its threads at that moment.
+void GrowingPoolsCloseWhileOthersSubmit() {
+  for (int round = 0; round < 300; ++round) {
+    std::atomic<int> accepted{0}, ran{0};
+    auto pool = MakeGrowingThreadPool(16);
+    std::latch begin(3);
+    std::vector<std::thread> owners;
+    for (int i = 0; i < 2; ++i)
+      owners.emplace_back([&] {
+        begin.arrive_and_wait();
+        for (int task = 0; task < 8; ++task)
+          if (pool->Submit([&] { ran.fetch_add(1); })) accepted.fetch_add(1);
+      });
+    begin.arrive_and_wait();
+    pool->Close();
+    for (auto& owner : owners) owner.join();
+    CHECK(ran == accepted);
+  }
+}
+
+// Several threads submit at the same time, and each task waits for as many others as the pool has threads.
+void GrowingPoolsAreFilledFromSeveralThreads() {
+  for (int round = 0; round < 100; ++round) {
+    constexpr int kThreads = 9;
+    auto pool = MakeGrowingThreadPool(kThreads);
+    std::latch here(kThreads);
+    std::vector<std::thread> owners;
+    std::atomic<int> refused{0};
+    for (int i = 0; i < 3; ++i)
+      owners.emplace_back([&] {
+        for (int task = 0; task < kThreads / 3; ++task)
+          if (!pool->Submit([&] { here.arrive_and_wait(); })) refused.fetch_add(1);
+      });
+    for (auto& owner : owners) owner.join();
+    CHECK(refused == 0);
+    pool->Drain();
   }
 }
 
@@ -115,6 +172,52 @@ void FailedCreationReachesTheCaller() {
     }
   AllWorkersWork(*MakeThreadPool(9));
 }
+
+// It has as many threads as tasks at the same time, up to four, and then all.
+void AGrowingPoolStartsWithOneThread() {
+  const int before = live.load();
+  auto pool = MakeGrowingThreadPool(40);
+  CHECK(live.load() == before + 1);
+  for (int i = 0; i < 3; ++i) {
+    CHECK(pool->Submit([] {}));
+    pool->Drain();
+  }
+  CHECK(live.load() == before + 1);
+  for (const int tasks : {2, 3, 4, 5}) {
+    std::latch here(tasks);
+    for (int i = 0; i < tasks; ++i) CHECK(pool->Submit([&] { here.arrive_and_wait(); }));
+    pool->Drain();
+    if (tasks < 5) CHECK(live.load() == before + tasks);
+  }
+  AllWorkersWork(*pool);
+  CHECK(live.load() == before + 40);
+  pool->Close();
+  CHECK(live.load() == before);
+}
+
+// Without its first thread there is no pool. Without another one, it works with those it has.
+void AGrowingPoolLivesWithFewerThreads() {
+  for (const std::size_t count : {1, 2, 3, 9, 40})
+    for (int nth = 1; nth <= static_cast<int>(count); ++nth) {
+      const int before = live.load();
+      fail_at = nth;
+      std::atomic<int> ran{0};
+      bool failed = false;
+      try {
+        auto pool = MakeGrowingThreadPool(count);
+        for (int round = 0; round < 20; ++round) {
+          for (std::size_t i = 0; i < count; ++i) CHECK(pool->Submit([&] { ran.fetch_add(1); }));
+          pool->Drain();
+        }
+      } catch (const std::system_error& error) {
+        failed = error.code().value() == EAGAIN;
+      }
+      fail_at = 0;
+      CHECK(failed == (nth == 1));
+      CHECK(ran == (failed ? 0 : static_cast<int>(20 * count)));
+      CHECK(live.load() == before);
+    }
+}
 #endif
 }  // namespace
 
@@ -122,8 +225,13 @@ int main() {
   EveryCountOfThreadsStarts();
   UnusedPoolsClose();
   PoolsStartSideBySide();
+  GrowingPoolsClose();
+  GrowingPoolsCloseWhileOthersSubmit();
+  GrowingPoolsAreFilledFromSeveralThreads();
 #ifndef _WIN32
   FailedCreationReachesTheCaller();
+  AGrowingPoolStartsWithOneThread();
+  AGrowingPoolLivesWithFewerThreads();
 #endif
   std::puts("thread pool: ok");
 }

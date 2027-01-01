@@ -1,0 +1,98 @@
+# Short rows, blank lines, stray quotes and the names of columns.
+
+# A short row is padded with NULLs. DuckDB pads only with null_padding = true.
+query
+SELECT * FROM read_csv('tests/fixtures/csv/short_rows.csv', null_padding = true) ORDER BY a
+----
+a int64  b int64  c int64
+1        2        3
+4        5        NULL
+6        NULL     NULL
+
+# DuckDB cannot sniff a file whose rows have different lengths.
+skipif duckdb
+query
+SELECT * FROM 'tests/fixtures/csv/short_rows.csv' ORDER BY a
+----
+a int64  b int64  c int64
+1        2        3
+4        5        NULL
+6        NULL     NULL
+
+# A long row is an error, unless strict_mode is off.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/long_rows.csv'
+----
+line 3 has 3 fields, but the header has 2
+
+# DuckDB sniffs one column here.
+skipif duckdb
+query
+SELECT * FROM read_csv('tests/fixtures/csv/long_rows.csv', strict_mode = false) ORDER BY a
+----
+a int64  b int64
+1        2
+3        4
+6        7
+
+# A quote inside an unquoted field is a character.
+query
+SELECT id, text FROM 'tests/fixtures/csv/inch_quote.csv' ORDER BY id
+----
+id int64  text utf8
+1         "5\" pipe"
+2         plain
+
+# Spaces between a delimiter and a quote do not count.
+query
+SELECT id, name, n FROM 'tests/fixtures/csv/spaces_around_quotes.csv' ORDER BY id
+----
+id int64  name utf8  n int64
+1         x,y        2
+2         b          3
+
+# In a file of one column, a blank line is a NULL, also at the end, as in DuckDB.
+query
+SELECT x FROM 'tests/fixtures/csv/one_column_blank.csv' ORDER BY x NULLS LAST
+----
+x utf8
+a
+b
+NULL
+NULL
+
+# Text after a closing quote is an error, unless strict_mode is off. DuckDB keeps the quotes as text.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/stray_quote.csv'
+----
+line 3: text after the closing quote
+
+# With strict_mode=false DuckDB keeps only the quoted part, where Python and Quixote append the rest.
+skipif duckdb
+query
+SELECT id, text FROM read_csv('tests/fixtures/csv/stray_quote.csv', strict_mode = false) ORDER BY id
+----
+id int64  text utf8
+1         "5\" pipe"
+2         ab
+3         plain
+
+query
+SELECT * FROM 'tests/fixtures/csv/header_names.csv'
+----
+a int64  column1 int64  a_1 int64  b int64  a_2 int64
+1        2              3          4        5
+
+query
+SELECT * FROM 'tests/fixtures/csv/header_only.csv'
+----
+a utf8  b utf8
+
+query
+SELECT a, b, column2 FROM 'tests/fixtures/csv/trailing_delimiter.csv' ORDER BY a
+----
+a int64  b int64  column2 utf8
+1        2        NULL
+3        4        NULL

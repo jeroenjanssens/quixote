@@ -2,6 +2,7 @@
 #pragma once
 #include <exception>
 #include <filesystem>
+#include <mutex>
 
 #include "batch.h"
 
@@ -17,15 +18,25 @@ using SpillHandle = int;
 // Keep the directory open so all runs use the same directory object.
 class SpillDirectory {
  public:
+  // Opens the directory, makes what is missing of it, and checks that a file can be made there: a runtime with a
+  // directory that cannot be used fails at its start.
   explicit SpillDirectory(const std::filesystem::path& path);
+  // The same at the first Create(), which then fails instead: for a directory of the program's own choice that most
+  // runs never need, such as that of the quixote program, which would start slower.
+  struct Later {};
+  SpillDirectory(const std::filesystem::path& path, Later);
   ~SpillDirectory();
   SpillDirectory(const SpillDirectory&) = delete;
   // Sets `full` if it fails because the disk or a quota is full.
   SpillHandle Create(bool* full = nullptr) const;
  private:
+  // Sets `full` as Create() does.
+  void Open(bool* full) const;
+  SpillHandle CreateOpen(bool* full) const;
   std::filesystem::path path_;
+  mutable std::once_flag opened_;
 #if !defined(_WIN32)
-  int fd_ = -1;
+  mutable int fd_ = -1;
 #endif
 };
 

@@ -428,9 +428,10 @@ Contexts QueryContexts(const QueryData& data, ExecutionOptions options, bool col
 // How much memory a query may ask for once its limit is not enough. Only one that comes to its end by itself: others can wait for
 // the memory that it takes, and it must not wait for them. So neither a stream, whose caller may never take the last rows, nor one
 // that runs code of the application, which can start another query.
-uint64_t MostMemory(const QueryData& data, const ExecutionOptions& options) {
+uint64_t MostMemory(const QueryData& data, const ExecutionOptions& options, bool sink_calls_application = false) {
   const auto most = RuntimeAccess::MostMemory(data.binding, options.memory_limit);
-  return most && !CallsApplication(data) ? most : 0;
+  if (!most || RuntimeAccess::RunsAlone(data.binding)) return most;
+  return !sink_calls_application && !CallsApplication(data) ? most : 0;
 }
 
 std::unique_ptr<StreamData> StartExecution(const std::shared_ptr<const QueryData>& source, ExecutionOptions options,
@@ -1202,6 +1203,12 @@ const QueryData& QueryAccess::Data(const Query& query) { return *query.data_; }
 const std::shared_ptr<const QueryData>& QueryAccess::Share(const Query& query) { return query.data_; }
 Query QueryAccess::Of(std::shared_ptr<const QueryData> data) { return Query(std::move(data)); }
 
+bool QueryAccess::HasFewRows(const Query& query) {
+  constexpr uint64_t kFew = 4096;  // what one thread takes at a time
+  if (RowsPerContext() != kRowsPerContext) return false;  // Tests want contexts that race.
+  const auto limits = RowLimits(1).Of(*query.data_->input, *query.data_->plan);
+  return limits && limits->most <= kFew && !limits->texts;
+}
 SinkExecution QueryAccess::StartSink(const Query& query, SinkFactory factory, std::size_t preparations, ExecutionOptions options,
                                      SinkOverlap overlap) {
   const auto& data = *query.data_;
@@ -1277,8 +1284,8 @@ SinkExecution QueryAccess::StartSink(const Query& query, SinkFactory factory, st
         if (!sink) throw EngineError(ErrorCode::Internal, "missing query sink");
         ProfileScope activity(writer);
         return index < producers + preparations ? sink->Prepare(state, *output, index - producers) : sink->Write(state, index);
-      }, options.memory_limit, std::move(cancel), producers + preparations + 1, {}, false, execution->profiler,
-      counts.usual, nullptr, overlap.calls_application ? 0 : MostMemory(data, options));
+      }, options.memory_limit, std::move(cancel), producers + preparations + 1, {}, overlap.serial_start && producers == 1,
+      execution->profiler, counts.usual, nullptr, MostMemory(data, options, overlap.calls_application));
   return SinkExecution(std::move(execution));
 }
 

@@ -296,16 +296,23 @@ void RunFailing(const char* api, const std::function<std::string(const std::stri
 // Runs every form at every size through `run`, which returns the error or an empty string.
 void RunForms(const char* api, const std::vector<Form>& forms, const std::function<std::string(const std::string&)>& run, std::span<const size_t> sizes = kSizes) {
   for (const auto& form : forms) {
-    std::fprintf(stderr, "%s, %s\n", api, form.name);
+    std::fprintf(stderr, "%s, %s:", api, form.name);
     for (size_t size : sizes) {
       if (size > form.most) break;
+      std::fprintf(stderr, " %zu", size);  // A crash says no more than what stands here.
+      std::fflush(stderr);
       const auto error = run(form.sql(size));
       if (!error.empty() && !IsDepthError(error)) {
-        std::fprintf(stderr, "%s, %s, size %zu: %s\n", api, form.name, size, error.c_str());
+        std::fprintf(stderr, "\n%s, %s, size %zu: %s\n", api, form.name, size, error.c_str());
         CHECK(false);
       }
     }
-    if (kLargeFrames) continue;  // How deep a statement can go depends on the size of the frames.
+    if (kLargeFrames) {  // How deep a statement can go depends on the size of the frames.
+      std::fputc('\n', stderr);
+      continue;
+    }
+    std::fprintf(stderr, ", has to run %zu\n", form.works);
+    std::fflush(stderr);
     if (const auto error = run(form.sql(form.works)); !error.empty()) {
       std::fprintf(stderr, "%s, %s must run at size %zu: %s\n", api, form.name, form.works, error.c_str());
       CHECK(false);
@@ -732,6 +739,36 @@ void StackLeftTest() {
   CHECK(detail::DepthLimit(10) == 10 && detail::DepthLimit(1'000'000) < 1'000);
 }
 
+#ifdef __GLIBC__
+// The main thread finds its stack without glibc, which reads a list of all mappings for it. Both have to say the same, and
+// after that the same in a thread and in a forked child of a thread, whose stack is not the main one.
+void StackOfTheMainThreadTest() {
+  const auto by_glibc = [] {
+    pthread_attr_t attributes;
+    void* low = nullptr;
+    size_t size = 0;
+    CHECK(pthread_getattr_np(pthread_self(), &attributes) == 0 && pthread_attr_getstack(&attributes, &low, &size) == 0);
+    pthread_attr_destroy(&attributes);
+    return static_cast<size_t>(static_cast<const char*>(__builtin_frame_address(0)) - static_cast<const char*>(low));
+  };
+  const auto agree = [&] {
+    const auto here = detail::StackLeft(), there = by_glibc();
+    // The frames differ a little, and glibc leaves out what a page adds to the limit.
+    const auto apart = here < there ? there - here : here - there;
+    if (apart > 16384) std::fprintf(stderr, "%zu bytes of stack left, %zu by glibc\n", here, there);
+    return apart <= 16384;
+  };
+  CHECK(agree());
+  OnSmallStack([&] {
+    const auto child = fork();
+    if (!child) _exit(agree() ? 0 : 1);
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(agree());
+  });
+}
+#endif
+
 // Threads have stacks of different sizes, and a new one can lie where another one was. None may use the limit of the
 // other. So many levels need twice the small stack.
 void StackOfEachThreadTest() {
@@ -767,6 +804,9 @@ int main(int argc, char** argv) {
   CHECK(runs("session") || runs("sancho") || runs("adbc"));
   detail::RowsWorthFiltering() = 1;  // Else the pass leaves small tables alone.
   if (runs("session")) {
+#ifdef __GLIBC__
+    StackOfTheMainThreadTest();
+#endif
     OnSmallStack(StackLeftTest);
     OnSmallStack(StackOfEachThreadTest, 4 * kSmallStack);
     OnSmallStack(DestroyStatementTest, 4 * kSmallStack * 4);

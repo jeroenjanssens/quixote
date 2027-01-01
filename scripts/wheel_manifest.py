@@ -117,6 +117,8 @@ WINDOWS_SKIPS = MACOS_SKIPS | {
      "os.replace cannot replace a file another handle has open on Windows"),
     ("test_parquet", "test_multi_file_descriptor_lifetime",
      "requires a file descriptor directory"),
+    ("test_csv", "test_sql_reads_standard_input_from_a_regular_file", "Windows has no /dev/stdin"),
+    ("test_csv", "test_sink_csv_writes_to_standard_output", "Windows has no /dev/stdout"),
     ("test_file_errors", "test_reading_names_a_link_that_leads_nowhere", "needs symbolic links"),
     ("test_file_errors", "test_a_file_deleted_after_planning_is_named", "Windows does not delete an open file"),
     ("test_file_errors", "test_a_write_that_fails_halfway_names_the_file", "Windows has no limit for the size of a file"),
@@ -148,6 +150,7 @@ BINDING_TESTS = (
     "test_bit_aggregates",
     "test_cancellation",
     "test_capsules",
+    "test_csv",
     "test_date_format",
     "test_ergonomics",
     "test_errors",
@@ -377,7 +380,7 @@ def write_manifest(source, artifacts, output):
                 "adbc-LICENSE.txt", "adbc-NOTICE.txt", "arrow-LICENSE.txt",
                 "arrow-NOTICE.txt", "nanoarrow-LICENSE.txt", "nanoarrow-NOTICE.txt", "nanobind.txt",
                 "thrift-LICENSE.txt", "thrift-NOTICE.txt", "unicode-LICENSE.txt", "zstd-LICENSE.txt",
-                "brotli-LICENSE.txt"])
+                "brotli-LICENSE.txt", "zlib-ng-LICENSE.txt"])
             required.update((Path(info).parent / "licenses" / name).as_posix() for name in ["LICENSE", "NOTICE"])
             require(required <= set(names), "wheel is missing stubs/notices")
             engine = engine_digest(archive, "quixote/" + driver)

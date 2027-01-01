@@ -1,0 +1,204 @@
+# SELECT * RENAME (column AS name, ...) gives some of the columns of a star other names. It follows EXCLUDE and REPLACE.
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 'x', 2.5), (3, 'y', 4.5)) v(a, b, c)
+
+query
+SELECT * RENAME (a AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# Without parentheses for one column.
+query
+SELECT * RENAME a AS id FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+query
+SELECT * RENAME (a AS id, c AS value) FROM t ORDER BY id
+----
+id int64  b utf8    value decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# Names are matched without regard to case.
+query
+SELECT * RENAME ("A" AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# With EXCLUDE and REPLACE of other columns, in that order.
+query
+SELECT * EXCLUDE (c) REPLACE (upper(b) AS b) RENAME (a AS id) FROM t ORDER BY id
+----
+id int64  b utf8
+1         X
+3         Y
+
+# The star of one table, and a column named with its table.
+query
+SELECT t.* RENAME (a AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+query
+SELECT * RENAME (t.a AS id) FROM t ORDER BY id
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+3         y         4.5
+
+# A new name is an alias of the SELECT list, also in WHERE. A column of the input still wins over an alias, here b.
+query
+SELECT * RENAME (a AS id) FROM t WHERE id = 1
+----
+id int64  b utf8    c decimal128(2, 1)
+1         x         2.5
+
+query
+SELECT c FROM (SELECT * RENAME (a AS b) FROM t WHERE b = 'y')
+----
+c decimal128(2, 1)
+4.5
+
+# A later item can use a new name, and WHERE an alias built on it.
+query
+SELECT * RENAME (a AS id), id + 1 AS next FROM t WHERE next = 2
+----
+id int64  b utf8    c decimal128(2, 1)  next int64
+1         x         2.5                 2
+
+# The fields of a struct too.
+query
+SELECT s.* RENAME (a AS b) FROM (SELECT {'a': 1, 'c': 2} AS s UNION ALL SELECT {'a': 3, 'c': 4}) WHERE b = 3
+----
+b int64  c int64
+3        4
+
+# In a subquery, a new name wins over a column of the query around it, as an alias does: here ORDER BY v takes the
+# renamed w, not the outer v.
+statement ok
+CREATE TABLE outer_rows AS SELECT * FROM (VALUES (1, 100), (2, 200)) v(k, v)
+
+statement ok
+CREATE TABLE inner_rows AS SELECT * FROM (VALUES (1, 30), (1, 10), (1, 20), (2, 5), (2, 7)) w(k, w)
+
+query
+SELECT o.k, x.v AS smallest FROM outer_rows o, LATERAL (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k = o.k ORDER BY v LIMIT 1) x ORDER BY o.k
+----
+k int64  smallest int64
+1        10
+2        5
+
+query
+SELECT o.k, (SELECT count(*) FROM (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k = o.k AND v > 6)) AS n FROM outer_rows o ORDER BY o.k
+----
+k int64  n int64
+1        3
+2        1
+
+query
+SELECT o.k, (SELECT v FROM (SELECT * RENAME (w AS v) FROM inner_rows i WHERE i.k = o.k ORDER BY v DESC LIMIT 1)) AS largest FROM outer_rows o ORDER BY o.k
+----
+k int64  largest int64
+1        30
+2        7
+
+query
+SELECT o.k, x.n FROM outer_rows o, LATERAL (SELECT * RENAME (w AS v), v + 1 AS n FROM inner_rows i WHERE i.k = o.k) x ORDER BY o.k, x.n
+----
+k int64  n int64
+1        11
+1        21
+1        31
+2        6
+2        8
+
+query
+SELECT o.k, x.v, x.n FROM outer_rows o, LATERAL (SELECT * EXCLUDE (k) RENAME (w AS v), count(*) AS n FROM inner_rows i WHERE i.k = o.k GROUP BY v) x ORDER BY o.k, x.v
+----
+k int64  v int64  n int64
+1        10       1
+1        20       1
+1        30       1
+2        5        1
+2        7        1
+
+query
+SELECT k FROM outer_rows o WHERE EXISTS (SELECT * RENAME (w AS x) FROM inner_rows i WHERE i.k = o.k AND x < 6 ORDER BY x) ORDER BY k
+----
+k int64
+2
+
+# Of a join: the key of USING, and one of two columns of the same name.
+query
+SELECT * RENAME (a AS id) FROM (VALUES (1)) l(a) JOIN (VALUES (1)) r(a) USING (a)
+----
+id int64
+1
+
+query
+SELECT * RENAME (r.a AS other) FROM (VALUES (1)) l(a) JOIN (VALUES (2)) r(a) ON l.a + 1 = r.a
+----
+a int64  other int64
+1        2
+
+# A new name that another column has gets a number, as every repeated name does. DuckDB keeps both names as they are.
+skipif duckdb
+query
+SELECT * RENAME (a AS b) FROM t ORDER BY b_1
+----
+b int64  b_1 utf8    c decimal128(2, 1)
+1        x           2.5
+3        y           4.5
+
+statement error Invalid
+SELECT * EXCLUDE (a) RENAME (a AS id) FROM t
+----
+listed twice
+
+statement error Invalid
+SELECT * REPLACE (a + 1 AS a) RENAME (a AS id) FROM t
+----
+listed twice
+
+# A column that a qualified name excludes cannot be renamed by its bare name either.
+statement error Invalid
+SELECT * EXCLUDE (t.a) RENAME (a AS id) FROM t
+----
+in both EXCLUDE and RENAME
+
+# A column that is not there is an error, as it is in EXCLUDE and REPLACE. DuckDB leaves the columns as they are.
+skipif duckdb
+statement error Invalid
+SELECT * RENAME (z AS id) FROM t
+----
+no column 'z' in RENAME to rename
+
+# A column twice, as in EXCLUDE and REPLACE. DuckDB takes the last name.
+skipif duckdb
+statement error Invalid
+SELECT * RENAME (a AS id, a AS other) FROM t
+----
+listed twice
+
+# A bare name of two columns, as in REPLACE. DuckDB gives both the new name.
+skipif duckdb
+statement error Invalid
+SELECT * RENAME (a AS other) FROM (VALUES (1)) l(a) JOIN (VALUES (2)) r(a) ON l.a + 1 = r.a
+----
+names more than one column
+
+# RENAME comes after REPLACE.
+statement error Invalid
+SELECT * RENAME (a AS id) REPLACE (2 AS a) FROM t
+----
+REPLACE

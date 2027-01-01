@@ -7304,6 +7304,7 @@ class DeferredFetchPlan final : public ScanPlan {
   const Schema& schema() const override { return base_->schema(); }
   bool IsPositionFetch() const override { return true; }
   bool ReadsHostFiles() const override { return base_->ReadsHostFiles(); }
+  bool WaitsForOthers() const override { return base_->WaitsForOthers(); }
   std::unique_ptr<ScanState> Open(std::shared_ptr<QueryBudget> budget,
       const ScanProjection& projection, std::size_t contexts,
       std::span<const ScanKeyFilter> keys) const override {

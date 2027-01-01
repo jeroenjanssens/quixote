@@ -6,6 +6,9 @@
 #include "path_text.h"
 #include "profile.h"
 #include "quixote/error.h"
+#include "quixote/csv.h"
+#include "csv/options.h"
+#include "csv/write.h"
 #include "quixote/sql.h"
 #include "sql/ast.h"
 #include "sql/catalog.h"
@@ -920,6 +923,7 @@ void Bind(nb::module_& module) {
       auto session = std::shared_ptr<Session>(new Session(runtime_ref, limit), [](Session* session) {
         WithoutGil unlock; delete session;
       });
+      EnableCsvSql(*session);
       if (memory.is_none() && env_query_limit.is_none()) detail::RuntimeAccess::LetQueriesGrow(*session);
 #ifdef QUIXOTE_WITH_PARQUET
       EnableParquetSql(*session);
@@ -960,6 +964,58 @@ void Bind(nb::module_& module) {
        "Scan a local path, directory, glob pattern, or iterable of them in order. columns limits input fields.\n"
        "With binary_as_string, bytes are text where a file does not say what they are.\n"
        "With union_by_name, a column is NULL where a file does not have it, and has a common type.\nMetadata is read during planning; data reads and decode run on execution.")
+    .def("scan_csv", [](PySession& self, nb::handle path, nb::kwargs options) -> std::unique_ptr<PyQuery> {
+      std::vector<std::string> paths;
+      if (PyUnicode_Check(path.ptr()) || PyBytes_Check(path.ptr()) || PyByteArray_Check(path.ptr()) ||
+          PyObject_HasAttrString(path.type().ptr(), "__fspath__")) {
+        paths.push_back(FilePath(path));
+      } else {
+        for (auto item : path) paths.push_back(FilePath(item));
+      }
+      // The options as SQL's read_csv takes them. None leaves one out.
+      std::vector<detail::FileOption> named;
+      for (auto [key, value] : options) {
+        if (value.is_none()) continue;
+        detail::FileOption option{nb::cast<std::string>(key), false};
+        const auto texts = [&](nb::handle list) {
+          std::vector<std::string> out;
+          for (auto item : list) {
+            if (!nb::isinstance<nb::str>(item)) throw nb::type_error((option.name + " takes texts").c_str());
+            out.push_back(nb::cast<std::string>(item));
+          }
+          return out;
+        };
+        if (nb::isinstance<nb::bool_>(value)) {
+          option.value = nb::cast<bool>(value);
+        } else if (nb::isinstance<nb::int_>(value)) {
+          option.value = nb::cast<int64_t>(value);
+        } else if (nb::isinstance<nb::str>(value)) {
+          option.value = nb::cast<std::string>(value);
+        } else if (nb::isinstance<nb::dict>(value)) {
+          detail::FileOption::Pairs pairs;
+          for (auto [column, type] : nb::borrow<nb::dict>(value)) {
+            if (!nb::isinstance<nb::str>(column) || !nb::isinstance<nb::str>(type))
+              throw nb::type_error((option.name + " maps column names to type names, as in {'price': 'DOUBLE'}").c_str());
+            pairs.emplace_back(nb::cast<std::string>(column), nb::cast<std::string>(type));
+          }
+          option.value = std::move(pairs);
+        } else if (nb::isinstance<nb::list>(value) || nb::isinstance<nb::tuple>(value)) {
+          option.value = texts(value);
+        } else {
+          throw nb::type_error((option.name + " takes a bool, an int, a str, a list of str or a dict").c_str());
+        }
+        named.push_back(std::move(option));
+      }
+      auto read = detail::csv::NamedCsvOptions(named, "scan_csv");
+      WithoutGil unlock;
+      return std::make_unique<PyQuery>(ScanCsv(*self.value, paths, std::move(read)), self.value);
+    }, "path"_a, "options"_a,
+       "Scan a CSV file, or several with the same columns, one after another.\n"
+       "A path may be a file, a directory, which stands for its .csv files, or a glob pattern; the last two give\n"
+       "their files sorted by path, and the paths of a list keep their order.\n"
+       "The options are those of SQL's read_csv: delim, quote, escape, comment, header, nullstr,\n"
+       "allow_quoted_nulls, types, all_varchar, strict_mode, null_padding, encoding, sample_size and max_line_size.\n"
+       "Each one left out is sniffed. The file is sniffed now; its rows are read when the query runs.")
     .def("scan_vortex", [](PySession& self, nb::handle path,
                           std::optional<std::vector<std::string>> columns) -> std::unique_ptr<PyQuery> {
 #ifdef QUIXOTE_WITH_VORTEX
@@ -1701,7 +1757,7 @@ void Bind(nb::module_& module) {
       }
       return Run([&] {
         using namespace detail::parquet_write;
-        return StartWrite(*self.value, OpenWriteFile(native_path, overwrite), options, execution);
+        return StartWrite(*self.value, detail::OpenWriteFile(native_path, overwrite), options, execution);
       });
 #else
       throw EngineError(ErrorCode::NotImplemented, "Quixote was built without Parquet support");
@@ -1709,6 +1765,29 @@ void Bind(nb::module_& module) {
     }, "path"_a, nb::kw_only(), "compression"_a = "zstd", "compression_level"_a = nb::none(), "row_group_rows"_a = 131072,
        "page_rows"_a = 8192, "overwrite"_a = false, "memory_limit"_a = nb::none(), "max_contexts"_a = nb::none(), "profile"_a = false,
        "Execute a bounded local Parquet write. compression is zstd, snappy, lz4, gzip or uncompressed.\ncompression_level is for zstd only, from 1 (the default) to 22.\nPaths accept str/PathLike[str]; overwrite is explicit. Waits for footer/close\nand removes a newly created partial output on failure.")
+    .def("sink_csv", [](const PyQuery& self, nb::handle path, nb::handle delim, nb::handle sep, bool header,
+                        bool overwrite, nb::handle memory, nb::handle contexts, bool profile) -> std::optional<QueryProfile> {
+      const auto native_path = FilePath(path);
+      if (!delim.is_none() && !sep.is_none()) throw nb::value_error("give delim or sep, not both");
+      const nb::handle given = delim.is_none() ? sep : delim;
+      CsvWriteOptions options{.header = header, .overwrite = overwrite};
+      if (!given.is_none()) {
+        if (!nb::isinstance<nb::str>(given)) throw nb::type_error("delim must be a str of one character");
+        auto text = nb::cast<std::string>(given);
+        if (text == "\\t") text = "\t";  // as scan_csv and COPY take it
+        if (text.size() != 1) throw nb::value_error("delim must be one character");
+        options.delim = text[0];
+      }
+      CheckSignals(); const auto execution = Options(memory, contexts, profile);
+      return Run([&] {
+        return detail::csv::StartWrite(*self.value, detail::OpenWriteFile(native_path, overwrite, {}, detail::kCsvFile),
+                                       options, execution);
+      });
+    }, "path"_a, nb::kw_only(), "delim"_a = nb::none(), "sep"_a = nb::none(), "header"_a = true, "overwrite"_a = false,
+       "memory_limit"_a = nb::none(), "max_contexts"_a = nb::none(), "profile"_a = false,
+       "Execute and write the result as CSV. delim (or sep) is one character, ',' by default.\n"
+       "Paths accept str/PathLike[str]; overwrite is explicit. A file appears only after a complete\n"
+       "write; standard output, a FIFO or a device is written as the rows come.")
     .def("sink_vortex", [](const PyQuery& self, nb::handle path, bool overwrite, nb::handle memory,
                            nb::handle contexts, bool profile) -> std::optional<QueryProfile> {
 #ifdef QUIXOTE_WITH_VORTEX
@@ -1761,6 +1840,7 @@ void Bind(nb::module_& module) {
   auto query_type = module.attr("Query");
   query_type.attr("write_parquet") = query_type.attr("sink_parquet");
   query_type.attr("write_vortex") = query_type.attr("sink_vortex");
+  query_type.attr("write_csv") = query_type.attr("sink_csv");
   // Without this, Python would take __getitem__ for a sequence without an end.
   module.attr("Expr").attr("__iter__") = nb::none();
   nb::class_<PyGroupedQuery>(module, "GroupedQuery", "Grouped query builder; agg binds its reductions and returns a Query.")

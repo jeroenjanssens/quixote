@@ -805,9 +805,10 @@ void ValidateUnevaluatedClauses(PlannerState& st, const QueryAst& sub, const Sel
   std::unordered_set<std::string> aliases, fields;
   bool star = false;
   auto items = check_items ? ExpandSelectStars(sel.items, inner_cols) : sel.items;
-  // ORDER BY may use the names the query gives, not those a star brings along.
+  // ORDER BY may use the names the query gives, not those a star brings along, but those that its RENAME gives.
   for (const auto& it : sel.items) {
     if (!it.alias.empty()) aliases.insert(detail::FoldAscii(it.alias));
+    for (const auto& name : it.rename_to) aliases.insert(detail::FoldAscii(name));
   }
   for (auto& it : items) {
     // A star names its columns physically, which binding takes as already checked for a group.
@@ -858,9 +859,10 @@ void ValidateUnevaluatedClauses(PlannerState& st, const QueryAst& sub, const Sel
 
 // Whether an ORDER BY or DISTINCT ON item is a name on its own that the SELECT list defines.
 bool NamesOutput(const ExprAst& ast, const SelectAst& sel) {
-  return ast.kind == ExprKind::Column && ast.qualifier.empty() && ast.physical.empty() &&
-         std::ranges::any_of(sel.items, [&](const auto& it) {
-           return !it.alias.empty() && detail::FoldAscii(it.alias) == detail::FoldAscii(ast.text);
+  if (ast.kind != ExprKind::Column || !ast.qualifier.empty() || !ast.physical.empty()) return false;
+  const auto folded = detail::FoldAscii(ast.text);
+  return RenamesTo(sel.items, folded) || std::ranges::any_of(sel.items, [&](const auto& it) {
+           return !it.alias.empty() && detail::FoldAscii(it.alias) == folded;
          });
 }
 
@@ -5704,7 +5706,7 @@ bool JoinsByEquality(const QueryAst& sub, const SelectAst& sel, const std::vecto
     const auto nested = [](const ExprAst& e) {
       return AnyPart(e, [](const ExprAst& part) { return part.subquery && HasAggregateAnywhere(*part.subquery); });
     };
-    return !sel.having && std::ranges::all_of(sel.items, [](const auto& it) { return it.exclude.empty() && it.replace.empty(); }) &&
+    return !sel.having && std::ranges::all_of(sel.items, [](const auto& it) { return it.exclude.empty() && it.replace.empty() && it.rename.empty(); }) &&
            std::ranges::none_of(sel.items, nested, &SelectItemAst::expr) && std::ranges::none_of(sub.order_by, nested, &OrderAst::expr);
   }
   bool aggregate = sel.having.has_value();

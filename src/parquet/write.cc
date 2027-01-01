@@ -1516,7 +1516,13 @@ class Writer final : public QuerySink {
         if (!chunk) break;
         if (chunk->final) spool_.CopyTo(*file_);
         else spool_.Append(chunk->indexes.view());
-        file_->WriteMany(chunk->bytes);
+        // A few at a time, so that this asks the query for no memory.
+        for (size_t at = 0; at < chunk->bytes.size();) {
+          std::array<std::span<const std::byte>, 64> parts;
+          size_t count = 0;
+          while (count < parts.size() && at < chunk->bytes.size()) parts[count++] = chunk->bytes[at++].view();
+          file_->WriteMany(std::span(parts).first(count));
+        }
         if (chunk->group_rows) if (auto* op = ProfileScope::Current())
           op->owner.Span("ParquetWrite.RowGroup", op->op.id, chunk->group_start, op->owner.Now(), 0, chunk->group_rows, 0);
         if (chunk->final) {
@@ -1725,12 +1731,12 @@ SinkExecution StartWrite(const Query& query, std::shared_ptr<WriteFile> file,
 namespace quixote {
 void WriteParquet(const Query& query, const std::string& path, ParquetWriteOptions options, ExecutionOptions execution) {
   using namespace detail::parquet_write;
-  StartWrite(query, OpenWriteFile(path, options.overwrite), options, execution).Finish();
+  StartWrite(query, detail::OpenWriteFile(path, options.overwrite), options, execution).Finish();
 }
 QueryProfile WriteParquetWithProfile(const Query& query, const std::string& path,
                                      ParquetWriteOptions options, ExecutionOptions execution) {
   using namespace detail::parquet_write;
   execution.profile = true;
-  return StartWrite(query, OpenWriteFile(path, options.overwrite), options, execution).Finish().value();
+  return StartWrite(query, detail::OpenWriteFile(path, options.overwrite), options, execution).Finish().value();
 }
 }  // namespace quixote

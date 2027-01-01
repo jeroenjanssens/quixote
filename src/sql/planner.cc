@@ -343,8 +343,8 @@ using detail::KnownFileFormat;
 detail::FileFormatSqlHooks FormatHooks(PlannerState& st, std::string_view format, Position pos) {
   auto hooks = detail::CatalogAccess::Get(st.session)->GetFormatHooks(format);
   if (!hooks.scan) {
-    const auto label = detail::FileFormatLabel(format);
-    Fail(pos, label + " SQL support is not enabled; call Enable" + label + "Sql(session)", ErrorCode::NotImplemented);
+    Fail(pos, detail::FileFormatLabel(format) + " SQL support is not enabled; call " + detail::EnableFunctionOf(format) +
+              "(session)", ErrorCode::NotImplemented);
   }
   return hooks;
 }
@@ -376,8 +376,60 @@ std::span<const ExprAst> PathArguments(const TableRefAst& ref) {
   return std::span(ref.func_args).first(ref.arg_names.empty() ? ref.func_args.size() : named - ref.arg_names.begin());
 }
 
+// read_csv's options, by DuckDB's names. The CSV component checks their values.
+constexpr std::string_view kCsvOptions[] = {"delim", "sep", "quote", "escape", "comment", "header", "nullstr",
+                                            "allow_quoted_nulls", "types", "all_varchar", "strict_mode",
+                                            "null_padding", "encoding", "sample_size", "max_line_size"};
+
+detail::FileOption CsvOption(const TableRefAst& ref, size_t i) {
+  const auto& [written, pos] = ref.arg_names[i];
+  detail::FileOption option{detail::FoldAscii(written), false};
+  if (std::ranges::find(kCsvOptions, option.name) == std::end(kCsvOptions)) {
+    std::string known;
+    for (auto name : kCsvOptions) known += (known.empty() ? "" : ", ") + std::string(name);
+    Fail(pos, "read_csv has no option '" + written + "', only: " + known);
+  }
+  for (size_t j = PathArguments(ref).size(); j < i; ++j)
+    if (detail::FoldAscii(ref.arg_names[j].text) == option.name) Fail(pos, "read_csv gets '" + option.name + "' twice");
+  const auto& value = ref.func_args[i];
+  const auto text = [&](const ExprAst& e) {
+    if (e.kind != ExprKind::String) Fail(e.pos, option.name + " takes texts here, as in 'x'");
+    return e.text;
+  };
+  if (value.kind == ExprKind::Boolean) {
+    option.value = value.flag;
+  } else if (value.kind == ExprKind::String) {
+    option.value = value.text;
+  } else if (value.kind == ExprKind::Number && !value.flag) {
+    option.value = ParseSqlInt64(value.text, value.pos);
+  } else if (value.kind == ExprKind::Unary && value.text == "-" && value.args.size() == 1 &&
+             value.args[0].kind == ExprKind::Number && !value.args[0].flag) {
+    option.value = ParseSqlInt64("-" + value.args[0].text, value.pos);
+  } else if (value.kind == ExprKind::Call && value.text == "__list_literal") {
+    std::vector<std::string> list;
+    for (const auto& item : value.args) list.push_back(text(item));
+    option.value = std::move(list);
+  } else if (value.kind == ExprKind::Call && value.text == "struct_pack") {
+    detail::FileOption::Pairs pairs;
+    for (size_t k = 0; k < value.args.size(); ++k) {
+      if (k >= value.arg_names.size() || value.arg_names[k].empty())
+        Fail(value.args[k].pos, option.name + " needs a column name for each type, as in {'price': 'DOUBLE'}");
+      pairs.emplace_back(value.arg_names[k], text(value.args[k]));
+    }
+    option.value = std::move(pairs);
+  } else {
+    Fail(value.pos, option.name + " takes TRUE or FALSE, a number, a text, a list of texts or a struct of texts");
+  }
+  return option;
+}
+
 detail::FileScanOptions OptionsOf(const TableRefAst& ref) {
   detail::FileScanOptions options;
+  if (detail::FoldAscii(ref.name) == "read_csv") {
+    for (size_t i = PathArguments(ref).size(); i < ref.func_args.size(); ++i)
+      options.options.push_back(CsvOption(ref, i));
+    return options;
+  }
   for (size_t i = PathArguments(ref).size(), first = i; i < ref.func_args.size(); ++i) {
     const auto& [name, pos] = ref.arg_names[i];
     const auto option = detail::FoldAscii(name);
@@ -1997,7 +2049,7 @@ void CheckTableFunctionSchema(PlannerState& st, const TableRefAst& ref) {
 void RefuseArgumentNames(PlannerState& st, const TableRefAst& ref) {
   if (ref.arg_names.empty()) return;
   const auto fn = detail::FoldAscii(ref.name);
-  if (fn == "read_parquet") return (void)OptionsOf(ref);
+  if (fn == "read_parquet" || fn == "read_csv") return (void)OptionsOf(ref);
   if (fn != "range" && fn != "generate_series" && fn != "unnest" && !(fn.starts_with("read_") && KnownFileFormat(fn.substr(5))))
     FailUnknownTableFunction(st, ref);
   Fail(ref.arg_names.back().pos, "table function '" + fn + "' takes its arguments by position only", ErrorCode::NotImplemented);
@@ -2039,13 +2091,16 @@ Relation PlanSingleTableRef(PlannerState& st, const TableRefAst& ref) {
       RefuseArgumentNames(st, ref);
       if (auto series = PlanSeries(st, ref)) return std::move(*series);
       if (IsUnnest(ref)) return PlanUnnest(st, ref, PlanFromClause(st, nullptr), false);
-      const auto format = fn.starts_with("read_") ? fn.substr(5) : std::string();
+      // FROM 'file' reads CSV or Parquet, as the file says.
+      const auto format = ref.from_path && !ref.func_args.empty() && ref.func_args[0].kind == ExprKind::String
+          ? detail::FormatOfPath(ref.func_args[0].text)
+          : fn.starts_with("read_") ? fn.substr(5) : std::string();
       if (!KnownFileFormat(format)) FailUnknownTableFunction(st, ref);
       const auto hooks = FormatHooks(st, format, ref.pos);
       Query q = ScanFiles(st, hooks, format, ExtractFilePaths(st, ref, format), OptionsOf(ref));
       std::vector<ColumnRef> cols;
       const auto* aliases = ref.column_aliases.empty() ? nullptr : &ref.column_aliases;
-      q = RenameToFresh(st, q, ref.alias.empty() ? fn : ref.alias, cols, aliases);
+      q = RenameToFresh(st, q, ref.alias.empty() ? "read_" + format : ref.alias, cols, aliases);
       return {std::move(q), std::move(cols)};
     }
     case TableRefKind::Join: {
@@ -2190,26 +2245,34 @@ static std::pair<const ColumnRef*, std::vector<ColumnRef>> FieldsOfStar(const Ex
 }
 
 std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& items,
-                                             const std::vector<ColumnRef>& cols) {
+                                             const std::vector<ColumnRef>& cols, std::vector<bool>* renamed_items) {
   std::vector<SelectItemAst> out;
+  if (renamed_items) renamed_items->clear();
   for (const auto& it : items) {
     if (it.expr.kind == ExprKind::Star) {
       const std::string fq = detail::FoldAscii(it.expr.qualifier);
       const auto [value, fields] = FieldsOfStar(it.expr, cols);
       size_t matched = 0;
-      std::vector<bool> excluded(it.exclude.size()), replaced(it.replace.size());
+      std::vector<bool> excluded(it.exclude.size()), replaced(it.replace.size()), renamed(it.rename.size());
+      // Whether a column of EXCLUDE or RENAME means `c`. A bare name reaches only what the star shows, a qualified one
+      // also the columns that USING merged.
+      auto means = [&](const ExprAst& e, const ColumnRef& c) {
+        if (detail::FoldAscii(e.text) != c.folded_name) return false;
+        return e.qualifier.empty() ? !(c.hidden && fq.empty()) : detail::FoldAscii(e.qualifier) == c.folded_qualifier;
+      };
       auto exclude = [&](const ColumnRef& c) {
         bool hit = false;
         for (size_t i = 0; i < it.exclude.size(); ++i) {
-          const auto& e = it.exclude[i];
-          if (detail::FoldAscii(e.text) != c.folded_name) continue;
-          // A bare name reaches only what the star shows, a qualified one also the
-          // columns that USING merged.
-          if (e.qualifier.empty() ? c.hidden && fq.empty() : detail::FoldAscii(e.qualifier) != c.folded_qualifier)
-            continue;
+          if (!means(it.exclude[i], c)) continue;
           excluded[i] = hit = true;
         }
         return hit;
+      };
+      // The entry of RENAME that means `c`, if one does.
+      auto rename = [&](const ColumnRef& c) -> std::optional<size_t> {
+        for (size_t i = 0; i < it.rename.size(); ++i)
+          if (means(it.rename[i], c)) return i;
+        return std::nullopt;
       };
       // A column that USING merged goes when every column behind it does.
       auto merged_from_excluded = [&](const ColumnRef& c) {
@@ -2221,7 +2284,11 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
       for (const auto& c : value ? fields : cols) {
         if (c.second_name || (!fq.empty() && c.folded_qualifier != fq)) continue;
         if (!c.hidden || !fq.empty()) ++matched;
-        if (exclude(c) || merged_from_excluded(c)) continue;
+        if (exclude(c) || merged_from_excluded(c)) {
+          if (const auto i = rename(c))
+            Fail(it.rename[*i].pos, "column '" + it.rename[*i].text + "' is in both EXCLUDE and RENAME");
+          continue;
+        }
         // alias.* keeps that input's own columns, including USING keys that the
         // unqualified star shows once as merged columns.
         if (c.hidden && fq.empty()) continue;
@@ -2234,13 +2301,21 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
         // A field has its name without an alias. An alias would stand for the field in the rest of the query.
         if (value) expanded.expr = FieldOf(*value, c.name, it.expr.pos);
         else expanded.alias = c.name;
+        bool replaced_here = false;
         for (size_t i = 0; i < it.replace.size(); ++i) {
           if (detail::FoldAscii(it.replace[i]) != c.folded_name) continue;
           if (replaced[i])
             Fail(it.expr.args[i].pos, "column '" + it.replace[i] + "' in REPLACE names more than one column");
-          replaced[i] = true;
+          replaced[i] = replaced_here = true;
           expanded.expr = it.expr.args[i];
           expanded.alias = it.replace[i];
+        }
+        if (const auto i = rename(c)) {
+          if (renamed[*i]) Fail(it.rename[*i].pos, "column '" + it.rename[*i].text + "' in RENAME names more than one column");
+          if (replaced_here)
+            Fail(it.rename[*i].pos, "column '" + it.rename[*i].text + "' is in both REPLACE and RENAME");
+          renamed[*i] = true;
+          expanded.alias = it.rename_to[*i];
         }
         if (c.unreadable && expanded.expr.physical == c.physical)
           Fail(it.expr.pos, c.unreadable->why + ". Name the columns to read, or leave this one out with EXCLUDE", c.unreadable->code);
@@ -2251,6 +2326,7 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
           Fail(it.expr.pos, "SELECT * expands to more than " + std::to_string(sql_max_expanded_columns) +
                                 " columns; name the columns to read, or select from fewer or narrower inputs",
                ErrorCode::ResourceLimit);
+        if (renamed_items) renamed_items->push_back(rename(c).has_value());
         out.push_back(std::move(expanded));
       }
       if (matched == 0) {
@@ -2263,7 +2339,11 @@ std::vector<SelectItemAst> ExpandSelectStars(const std::vector<SelectItemAst>& i
       for (size_t i = 0; i < replaced.size(); ++i) {
         if (!replaced[i]) Fail(it.expr.args[i].pos, "no column '" + it.replace[i] + "' in REPLACE to replace");
       }
+      for (size_t i = 0; i < renamed.size(); ++i) {
+        if (!renamed[i]) Fail(it.rename[i].pos, "no column '" + it.rename[i].text + "' in RENAME to rename");
+      }
     } else {
+      if (renamed_items) renamed_items->push_back(false);
       out.push_back(it);
     }
   }
@@ -5918,12 +5998,12 @@ static SqlExecutionResult ExecuteAs(const detail::ActiveStatement& active, Sessi
   if (const auto* cp = std::get_if<CopyAst>(&stmt.body)) {
     auto hooks = cat->GetFormatHooks(cp->format);
     if (!hooks.write) {
-      const auto label = detail::FileFormatLabel(cp->format);
-      Fail(cp->pos, label + " SQL support is not enabled; call Enable" + label + "Sql(session)", ErrorCode::NotImplemented);
+      Fail(cp->pos, detail::FileFormatLabel(cp->format) + " SQL support is not enabled; call " +
+                        detail::EnableFunctionOf(cp->format) + "(session)", ErrorCode::NotImplemented);
     }
     const Query planned = plan([&](PlannerState& st) { return PlanQuery(st, *cp->query).query; });
     check_cancelled();
-    auto running = hooks.write(planned, cp->path, cp->compression, cp->compression_level, cp->overwrite, options, cancelled);
+    auto running = hooks.write(planned, cp->path, cp->options, options, cancelled);
     error_stands = true;
     const auto on_cancel = active.token().OnCancel(running.Canceller());
     if (cancelled()) running.Cancel();

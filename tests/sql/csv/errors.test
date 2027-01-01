@@ -1,0 +1,63 @@
+# What the reader refuses, and where it says the problem is.
+
+# DuckDB falls back to one column and reads the rest of the file into it.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/unterminated.csv'
+----
+the quote that opens on line 3 is never closed
+
+# The message says where.
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/invalid_utf8.csv'
+----
+line 3: invalid UTF-8
+
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/invalid_utf8.csv', encoding = 'latin-1') ORDER BY id
+----
+id int64  name utf8
+1         ok
+2         café
+
+# The message names UTF-16.
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/utf16.csv'
+----
+is UTF-16
+
+# UTF-16 without a byte order mark has a NUL in every other byte.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/utf16_no_bom.csv'
+----
+is UTF-16
+
+# The message says where.
+statement error Invalid
+SELECT * FROM read_csv('tests/fixtures/csv/plain.csv', max_line_size = 10)
+----
+line 1 is longer than 10 bytes
+
+# DuckDB reads an empty file as one column without rows.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/empty.csv'
+----
+is empty
+
+# The rows that a LIMIT needs come before the bad line, so there is no error. DuckDB checks every row.
+skipif duckdb
+query
+SELECT id, name FROM 'tests/fixtures/csv/invalid_utf8.csv' LIMIT 1
+----
+id int64  name utf8
+1         ok
+
+# A query that does not read the bad column does not see it. DuckDB checks every row.
+skipif duckdb
+query
+SELECT count(*) AS n, sum(id) AS ids FROM 'tests/fixtures/csv/invalid_utf8.csv'
+----
+n int64  ids int64
+2        3

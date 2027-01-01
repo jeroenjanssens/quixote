@@ -1,44 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "output_file.h"
-#include "memory.h"
-#include "profile.h"
 #include "query.h"
 #include "quixote/error.h"
 #include "quixote/parquet.h"
 #include "shared_subplan.h"
 #include "write.h"
 
-namespace quixote::detail::parquet_write {
-void HostWriteFile::Write(std::span<const std::byte> bytes) {
-  if (bytes.empty()) return;
-  if (cancel_.token().cancelled()) ThrowCancelled();
-  ProfileScope io(ProfileScope::Current(), "ParquetWrite.IO", ProfilePhase::Write);
-  const ApplicationCall call;
-  file_.Write(bytes, cancel_.token());
-  io.bytes += bytes.size();
-}
-void HostWriteFile::Finish() {
-  finish_called_ = true;
-  try {
-    const ApplicationCall call;
-    file_.Finish(cancel_.token());
-  } catch (...) {
-    finish_error_ = std::current_exception();
-    throw;
-  }
-  cancel_.End();
-}
-void HostWriteFile::RequestCancel() noexcept {
-  CancelledTokens cancelled;
-  cancel_.Cancel(cancelled);
-  cancelled.Tell();
-}
-}  // namespace quixote::detail::parquet_write
-
 namespace quixote {
 ParquetFileInfo WriteParquet(const Query& query, std::shared_ptr<OutputFile> file, ParquetWriteOptions options,
                              ExecutionOptions execution) {
   using namespace detail::parquet_write;
+  using detail::HostWriteFile;
   if (!file) throw EngineError(ErrorCode::Invalid, "WriteParquet needs a file");
   execution.profile = false;  // Nobody would get it, and it could fail after the file is finished.
   std::shared_ptr<HostWriteFile> target;

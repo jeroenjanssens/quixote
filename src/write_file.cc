@@ -2,7 +2,7 @@
 #include "file_error.h"
 #include "profile.h"
 #include "write_file.h"
-#include "write_metadata.h"
+#include "path_text.h"
 #include "quixote/error.h"
 #include <algorithm>
 #include <array>
@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 #if defined(_WIN32)
@@ -27,12 +28,8 @@
 #endif
 #endif
 
-namespace quixote::detail::parquet_write {
+namespace quixote::detail {
 namespace {
-[[noreturn]] void IOError(const char* action) {
-  const int error = errno;
-  throw EngineError(ErrorCode::IO, std::string(action) + ": " + std::strerror(error));
-}
 // Both name the file that was asked for, also if the error is about the temporary one beside it.
 #if defined(_WIN32)
 [[noreturn]] void FileFailed(const std::string& path, DWORD error = GetLastError()) {
@@ -43,32 +40,56 @@ namespace {
   throw FileError({error, std::generic_category()}, path);
 }
 #endif
-[[noreturn]] void NoProgress(const std::string& path) {
-  throw FileError(std::errc::io_error, "Parquet write made no progress", path);
+[[noreturn]] void NoProgress(const std::string& path, WriteFileNames names) {
+  throw FileError(std::errc::io_error, std::string(names.format) + " write made no progress", path);
+}
+
+// The outputs that have a temporary file and are not published, for DiscardUnpublishedFiles(). An output publishes its
+// file while it holds the lock, so that a discard never removes a published file. Both happen once a file, not a row.
+class LocalWriteFile;
+struct Unpublished {
+  std::mutex mutex;
+  std::vector<LocalWriteFile*> files;
+  bool discarded = false;
+};
+// Never destroyed, since an output can end after static destructors have run.
+Unpublished& Registry() {
+  static auto* registry = new Unpublished;
+  return *registry;
 }
 
 #if defined(_WIN32)
 
 class LocalWriteFile final : public WriteFile {
  public:
-  LocalWriteFile(std::string path, bool overwrite, std::function<bool()> cancel_check)
-      : path_(std::move(path)), overwrite_(overwrite), cancel_check_(std::move(cancel_check)) {
+  LocalWriteFile(std::string path, bool overwrite, std::function<bool()> cancel_check, WriteFileNames names)
+      : path_(std::move(path)), overwrite_(overwrite), cancel_check_(std::move(cancel_check)), names_(names) {
     if (path_.empty() || path_.find('\0') != std::string::npos)
-      throw EngineError(ErrorCode::Invalid, "invalid Parquet output path");
+      throw EngineError(ErrorCode::Invalid, std::string("invalid ") + names_.format + " output path");
   }
   ~LocalWriteFile() override {
+    Forget();
     if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
     if (!temporary_.empty()) DeleteFileW(temporary_.c_str());
   }
+  // With the lock of the registry held. The handle does not let others delete the file by its name while it is open.
+  void Discard() noexcept {
+    if (file_ == INVALID_HANDLE_VALUE) {
+      DeleteFileW(temporary_.c_str());
+      return;
+    }
+    FILE_DISPOSITION_INFO remove{TRUE};
+    SetFileInformationByHandle(file_, FileDispositionInfo, &remove, sizeof(remove));
+  }
   void Write(std::span<const std::byte> bytes) override {
-    ProfileScope io(ProfileScope::Current(), "ParquetWrite.IO", ProfilePhase::Write);
+    ProfileScope io(ProfileScope::Current(), names_.profile, ProfilePhase::Write);
     Open();
     while (!bytes.empty()) {
       CheckCancelled();
       DWORD written = 0;
       if (!::WriteFile(file_, bytes.data(), win32::Chunk(bytes.size()), &written, nullptr))
         FileFailed(path_);
-      if (!written) NoProgress(path_);
+      if (!written) NoProgress(path_, names_);
       io.bytes += written;
       bytes = bytes.subspan(written);
     }
@@ -78,11 +99,14 @@ class LocalWriteFile final : public WriteFile {
     Open();
     finished_ = true;
     CheckCancelled();
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) Discarded();
     const auto target = win32::Widen(path_);
     const DWORD renamed = Rename(target);
     const auto file = std::exchange(file_, INVALID_HANDLE_VALUE);
     if (!CloseHandle(file)) FileFailed(path_);
     if (renamed == ERROR_SUCCESS) {
+      ForgetLocked();
       temporary_.clear();
       return;
     }
@@ -92,13 +116,36 @@ class LocalWriteFile final : public WriteFile {
     // the path exists, as link() does.
     if (!MoveFileExW(temporary_.c_str(), target.c_str(), overwrite_ ? MOVEFILE_REPLACE_EXISTING : 0))
       FileFailed(path_);
+    ForgetLocked();
     temporary_.clear();
   }
   void RequestCancel() noexcept override { cancelled_ = true; }
  private:
   void CheckCancelled() {
     if (cancelled_ || (cancel_check_ && cancel_check_()))
-      throw EngineError(ErrorCode::Cancelled, "Parquet write cancelled");
+      throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled");
+  }
+  [[noreturn]] void Discarded() const {
+    throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled: the program ends");
+  }
+  // Once the temporary file is ours. After a discard it is removed at once.
+  void Track() {
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) {
+      Discard();
+      Discarded();
+    }
+    Registry().files.push_back(this);
+    tracked_ = true;
+  }
+  void Forget() noexcept {
+    std::lock_guard lock(Registry().mutex);
+    ForgetLocked();
+  }
+  void ForgetLocked() noexcept {
+    if (!std::exchange(tracked_, false)) return;
+    auto& files = Registry().files;
+    files.erase(std::find(files.begin(), files.end(), this));
   }
   // Renames the open temporary file with POSIX semantics: a reader that still has the
   // replaced file open does not block publication, as with rename() elsewhere.
@@ -115,7 +162,7 @@ class LocalWriteFile final : public WriteFile {
   }
   void Open() {
     CheckCancelled();
-    if (finished_) throw EngineError(ErrorCode::Internal, "Parquet output is already finished");
+    if (finished_) throw EngineError(ErrorCode::Internal, std::string(names_.format) + " output is already finished");
     if (file_ != INVALID_HANDLE_VALUE) return;
     static std::atomic<uint64_t> counter{};
     const auto base = win32::Widen(path_) + L".quixote-" + std::to_wstring(GetCurrentProcessId()) + L"-";
@@ -125,6 +172,7 @@ class LocalWriteFile final : public WriteFile {
                           FILE_ATTRIBUTE_NORMAL, nullptr);
       if (file_ != INVALID_HANDLE_VALUE) {
         temporary_ = std::move(name);
+        Track();
         return;
       }
       if (GetLastError() != ERROR_FILE_EXISTS) FileFailed(path_);
@@ -132,10 +180,11 @@ class LocalWriteFile final : public WriteFile {
   }
   std::string path_;
   std::wstring temporary_;
-  bool overwrite_, finished_ = false;
+  bool overwrite_, finished_ = false, tracked_ = false;
   HANDLE file_ = INVALID_HANDLE_VALUE;
   std::atomic<bool> cancelled_{false};
   std::function<bool()> cancel_check_;
+  WriteFileNames names_;
 };
 #else
 template <class Call>
@@ -172,31 +221,34 @@ bool RenameToNew(const std::string& from, const std::string& to) {
 
 class LocalWriteFile final : public WriteFile {
  public:
-  LocalWriteFile(std::string path, bool overwrite, std::function<bool()> cancel_check)
-      : path_(std::move(path)), overwrite_(overwrite), cancel_check_(std::move(cancel_check)) {
+  LocalWriteFile(std::string path, bool overwrite, std::function<bool()> cancel_check, WriteFileNames names)
+      : path_(std::move(path)), overwrite_(overwrite), cancel_check_(std::move(cancel_check)), names_(names) {
     if (path_.empty() || path_.find('\0') != std::string::npos)
-      throw EngineError(ErrorCode::Invalid, "invalid Parquet output path");
+      throw EngineError(ErrorCode::Invalid, std::string("invalid ") + names_.format + " output path");
   }
   ~LocalWriteFile() override {
+    Forget();
     if (fd_ >= 0) ::close(fd_);
     if (!temporary_.empty()) ::unlink(temporary_.c_str());
   }
+  // With the lock of the registry held.
+  void Discard() noexcept { ::unlink(temporary_.c_str()); }
   void Write(std::span<const std::byte> bytes) override {
-    ProfileScope io(ProfileScope::Current(), "ParquetWrite.IO", ProfilePhase::Write);
+    ProfileScope io(ProfileScope::Current(), names_.profile, ProfilePhase::Write);
     Open();
     while (!bytes.empty()) {
       CheckCancelled();
       const auto written = ::write(fd_, bytes.data(), bytes.size());
       if (written < 0) { if (errno == EINTR) continue; FileFailed(path_); }
-      if (!written) NoProgress(path_);
+      if (!written) NoProgress(path_, names_);
       io.bytes += written;
       bytes = bytes.subspan(written);
     }
     CheckCancelled();
   }
-  void WriteMany(std::span<const ByteBuffer> parts) override {
-    if (parts.size() == 1) return Write(parts.front().view());
-    ProfileScope io(ProfileScope::Current(), "ParquetWrite.IO", ProfilePhase::Write);
+  void WriteMany(std::span<const std::span<const std::byte>> parts) override {
+    if (parts.size() == 1) return Write(parts.front());
+    ProfileScope io(ProfileScope::Current(), names_.profile, ProfilePhase::Write);
     Open();
     // POSIX guarantees space for at least 16 entries. A short write can
     // finish in the middle of any page, including its header.
@@ -204,7 +256,7 @@ class LocalWriteFile final : public WriteFile {
     while (!parts.empty()) {
       const auto n = std::min(parts.size(), vectors.size());
       for (size_t i = 0; i < n; ++i) {
-        const auto bytes = parts[i].view();
+        const auto bytes = parts[i];
         vectors[i] = {const_cast<std::byte*>(bytes.data()), bytes.size()};
       }
       size_t first = 0;
@@ -212,7 +264,7 @@ class LocalWriteFile final : public WriteFile {
         CheckCancelled();
         const auto written = ::writev(fd_, vectors.data() + first, static_cast<int>(n - first));
         if (written < 0) { if (errno == EINTR) continue; FileFailed(path_); }
-        if (!written) NoProgress(path_);
+        if (!written) NoProgress(path_, names_);
         io.bytes += written;
         auto consumed = static_cast<size_t>(written);
         while (first < n && consumed >= vectors[first].iov_len) consumed -= vectors[first++].iov_len;
@@ -232,6 +284,9 @@ class LocalWriteFile final : public WriteFile {
     const auto fd = fd_; fd_ = -1;
     if (::close(fd)) FileFailed(path_);
     CheckCancelled();
+    if (direct_) return;
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) Discarded();
     if (overwrite_) {
       if (::rename(temporary_.c_str(), path_.c_str())) FileFailed(path_);
     } else if (::link(temporary_.c_str(), path_.c_str()) == 0) {
@@ -245,18 +300,42 @@ class LocalWriteFile final : public WriteFile {
                         "this file system cannot name a file without the risk of replacing another one; only a write with overwrite=True works here", path_);
       }
     }
+    ForgetLocked();
     temporary_.clear();
   }
   void RequestCancel() noexcept override { cancelled_ = true; }
  private:
   void CheckCancelled() {
     if (cancelled_ || (cancel_check_ && cancel_check_()))
-      throw EngineError(ErrorCode::Cancelled, "Parquet write cancelled");
+      throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled");
+  }
+  [[noreturn]] void Discarded() const {
+    throw EngineError(ErrorCode::Cancelled, std::string(names_.format) + " write cancelled: the program ends");
+  }
+  // Once the temporary file is ours. After a discard it is removed at once.
+  void Track() {
+    std::lock_guard lock(Registry().mutex);
+    if (Registry().discarded) {
+      Discard();
+      Discarded();
+    }
+    Registry().files.push_back(this);
+    tracked_ = true;
+  }
+  void Forget() noexcept {
+    std::lock_guard lock(Registry().mutex);
+    ForgetLocked();
+  }
+  void ForgetLocked() noexcept {
+    if (!std::exchange(tracked_, false)) return;
+    auto& files = Registry().files;
+    files.erase(std::find(files.begin(), files.end(), this));
   }
   void Open() {
     CheckCancelled();
-    if (finished_) throw EngineError(ErrorCode::Internal, "Parquet output is already finished");
+    if (finished_) throw EngineError(ErrorCode::Internal, std::string(names_.format) + " output is already finished");
     if (fd_ >= 0) return;
+    if (names_.streams && OpenDirectly()) return;
     // Only its owner could read a file of mkstemp(). A new file gets the usual permissions of the user, and one that replaces
     // another keeps those of the old one.
     struct stat old;
@@ -281,7 +360,26 @@ class LocalWriteFile final : public WriteFile {
       if (fd_ >= 0) temporary_ = std::move(name);
     } while (fd_ < 0 && error == EEXIST);
     if (fd_ < 0) FileFailed(path_, error);
+    Track();
     if (replaces) KeepPermissions(old);
+  }
+  // A device or a FIFO is written as it is: it cannot be renamed, and nothing replaces it. So is a descriptor of the
+  // process, such as /dev/stdout, whatever it leads to: it is duplicated, so that a regular file behind it goes on at
+  // its offset, and at its end if it appends. Without O_CREAT, so that a file that has just been removed is not made
+  // here.
+  bool OpenDirectly() {
+    if (const auto descriptor = DescriptorOf(path_)) {
+      fd_ = Retry([&] { return ::fcntl(*descriptor, F_DUPFD_CLOEXEC, 0); });
+      if (fd_ < 0) FileFailed(path_);
+      direct_ = true;
+      return true;
+    }
+    struct stat now;
+    if (Retry([&] { return ::stat(path_.c_str(), &now); }) || S_ISREG(now.st_mode) || S_ISDIR(now.st_mode)) return false;
+    fd_ = Retry([&] { return ::open(path_.c_str(), O_WRONLY | O_CLOEXEC); });
+    if (fd_ < 0) FileFailed(path_);
+    direct_ = true;
+    return true;
   }
   // Nobody may read the new file who could not read the old one. So only its owner may, unless the permissions of the old one say
   // everything, and are those of the same file even if another writer replaces it meanwhile.
@@ -306,54 +404,24 @@ class LocalWriteFile final : public WriteFile {
     if ((now.st_mode & 0777) != mode && Retry([&] { return ::fchmod(fd_, mode); })) FileFailed(path_);
   }
   std::string path_, temporary_;
-  bool overwrite_, finished_ = false;
+  bool overwrite_, finished_ = false, direct_ = false, tracked_ = false;
   int fd_ = -1;
   std::atomic<bool> cancelled_{false};
   std::function<bool()> cancel_check_;
+  WriteFileNames names_;
 };
 #endif
 }
-void WriteFile::WriteMany(std::span<const ByteBuffer> parts) {
-  for (const auto& part : parts) Write(part.view());
+void WriteFile::WriteMany(std::span<const std::span<const std::byte>> parts) {
+  for (const auto part : parts) Write(part);
 }
-void IndexSpool::Append(std::span<const std::byte> bytes) {
-  if (const auto size = memory_.size() + bytes.size(); !file_ && size <= most_) {
-    try {
-      if (size > memory_.capacity()) memory_.reserve(std::min(most_, std::max<std::size_t>(2 * size, 1024)));
-      memory_.insert(memory_.end(), bytes.begin(), bytes.end());
-      return;
-    } catch (const EngineError& error) {
-      if (error.code() != ErrorCode::ResourceLimit) throw;
-    }
-  }
-  if (!memory_.empty()) {
-    WriteToFile(memory_);
-    std::pmr::vector<std::byte>(memory_.get_allocator()).swap(memory_);
-  }
-  WriteToFile(bytes);
+std::shared_ptr<WriteFile> OpenWriteFile(const std::string& path, bool overwrite, std::function<bool()> cancelled,
+                                         WriteFileNames names) {
+  return std::make_shared<LocalWriteFile>(path, overwrite, std::move(cancelled), names);
 }
-
-void IndexSpool::WriteToFile(std::span<const std::byte> bytes) {
-  if (!file_) {
-    file_.reset(std::tmpfile());
-    if (!file_) IOError("create Parquet index spool");
-    std::setbuf(file_.get(), nullptr);
-  }
-  if (std::fwrite(bytes.data(), 1, bytes.size(), file_.get()) != bytes.size())
-    IOError("write Parquet index spool");
+void DiscardUnpublishedFiles() noexcept {
+  std::lock_guard lock(Registry().mutex);
+  Registry().discarded = true;
+  for (auto* file : Registry().files) file->Discard();
 }
-
-void IndexSpool::CopyTo(WriteFile& out) {
-  if (!memory_.empty()) out.Write(memory_);
-  if (!file_) return;
-  if (std::fseek(file_.get(), 0, SEEK_SET)) IOError("rewind Parquet index spool");
-  std::array<std::byte, 8192> buffer;
-  while (auto n = std::fread(buffer.data(), 1, buffer.size(), file_.get()))
-    out.Write(std::span(buffer).first(n));
-  if (std::ferror(file_.get())) IOError("read Parquet index spool");
-  file_.reset();
-}
-std::shared_ptr<WriteFile> OpenWriteFile(const std::string& path, bool overwrite, std::function<bool()> cancelled) {
-  return std::make_shared<LocalWriteFile>(path, overwrite, std::move(cancelled));
-}
-}  // namespace quixote::detail::parquet_write
+}  // namespace quixote::detail

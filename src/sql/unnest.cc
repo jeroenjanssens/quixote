@@ -1058,7 +1058,7 @@ bool AddNames(PlannerState& st, const QueryAst& query, std::vector<ColumnRef>& o
   if (!sel || ContainsUnnest(*sel, query.order_by)) return false;
   for (const auto& it : sel->items) {
     if (it.expr.kind == ExprKind::Star) {
-      if (!it.exclude.empty() || !it.expr.qualifier.empty() || !sel->from || !AddNames(st, *sel->from, out)) return false;
+      if (!it.exclude.empty() || !it.rename.empty() || !it.expr.qualifier.empty() || !sel->from || !AddNames(st, *sel->from, out)) return false;
       continue;
     }
     out.push_back(NamedColumnOf("", OutputName(it, {})));

@@ -510,7 +510,7 @@ def candidates(tmp_path, request):
                 for name in ["adbc-LICENSE.txt", "adbc-NOTICE.txt", "arrow-LICENSE.txt", "arrow-NOTICE.txt",
                              "nanoarrow-LICENSE.txt", "nanoarrow-NOTICE.txt",
                              "nanobind.txt", "thrift-LICENSE.txt", "thrift-NOTICE.txt", "zstd-LICENSE.txt",
-                             "brotli-LICENSE.txt", "unicode-LICENSE.txt"]:
+                             "brotli-LICENSE.txt", "unicode-LICENSE.txt", "zlib-ng-LICENSE.txt"]:
                     if name == getattr(request, "param", None) and minor == 11 and platform.startswith("macosx"):
                         continue
                     archive.writestr("quixote/licenses/" + name, "fixture license")

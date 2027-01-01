@@ -2402,7 +2402,8 @@ void RefuseFile(ErrorCode code, std::string_view why, std::string_view file) {
   const auto kind = OtherKindOfFile(path);
   if (kind.empty()) RefuseFile(ErrorCode::Invalid, why, path);
   throw EngineError(ErrorCode::Invalid, "'" + std::string(path) + "' is not a Parquet file, but " + std::string(kind) + " by its name. " +
-                    (kind == "a Vortex file" ? "Read it with read_vortex() in SQL or scan_vortex()" : "Read it with a library such as PyArrow or Polars and register the table"));
+                    (kind == "a Vortex file" ? "Read it with read_vortex() in SQL or scan_vortex()" :
+                     kind == "a CSV file" || kind == "a TSV file" || kind == "a text file" ? "Read it with read_csv() in SQL or scan_csv()" : "Read it with a library such as PyArrow or Polars and register the table"));
 }
 
 Footer FooterReader::Read(const File& file) {

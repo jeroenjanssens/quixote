@@ -29,6 +29,7 @@
 #include "quixote/error.h"
 #include "quixote/sql.h"
 #include "run_test.h"
+#include "runtime.h"
 #include "run_writer.h"
 #include "runtime_factory.h"
 #include "show_row.h"
@@ -126,8 +127,12 @@ const std::vector<Shape> kShapes{
     {"WITH p AS (SELECT x, s FROM t LIMIT 6000) SELECT (SELECT sum(x) FROM p) AS a, (SELECT max(s) FROM p) AS b", 700, true, 200}};
 
 struct Engine {
-  explicit Engine(unsigned threads, uint64_t disk = 64 << 20)
-      : threads(threads), runtime(MakeTestRuntime({.cpu_threads = threads, .io_threads = threads, .memory_limit = 64 << 20, .spill_directory = directory.path, .max_spill_bytes = disk})), session(runtime, 32 << 20) { session.Execute(kTable); }
+  // `later`: the directory is made at the first spill.
+  explicit Engine(unsigned threads, uint64_t disk = 64 << 20, bool later = false)
+      : threads(threads), runtime(Make({.cpu_threads = threads, .io_threads = threads, .memory_limit = 64 << 20, .spill_directory = directory.path / "spill", .max_spill_bytes = disk}, later)), session(runtime, 32 << 20) { session.Execute(kTable); }
+  static std::shared_ptr<Runtime> Make(RuntimeOptions options, bool later) {
+    return later ? detail::RuntimeAccess::MakeForProgram(options, true) : MakeTestRuntime(options);
+  }
   std::vector<std::string> Rows(const Shape& shape) {
     std::vector<std::string> rows;
     auto stream = session.Sql(shape.sql).Stream({.memory_limit = (shape.kib + shape.kib_per_thread * (threads - 1)) << 10});
@@ -151,7 +156,7 @@ struct Engine {
   void NothingIsLeft(int files) const {
     const auto stats = runtime->stats();
     CHECK(!stats.spilled_bytes && !stats.working_live_bytes && !stats.active_reserved_bytes);
-    CHECK(OpenFiles() == files && std::filesystem::is_empty(directory.path));
+    CHECK(OpenFiles() == files && std::filesystem::is_empty(directory.path / "spill"));
   }
   unsigned threads;
   Directory directory;
@@ -230,6 +235,57 @@ void ADirectoryThatCannotBe() {
   catch (const EngineError& error) { CHECK(error.code() == ErrorCode::IO); message = error.what(); }
   CHECK(message.find(Text(ENOTDIR)) != message.npos && message.find("file") != message.npos && message.find("link") == message.npos);
 }
+
+// A full disk at the first spill of a runtime that makes its directory then: rows that can stay in memory do, and a
+// spill that is needed says why it cannot be made.
+void AFullDiskAtTheFirstSpill() {
+  const auto& optional = kShapes.back();
+  const auto& sort = kShapes.front();
+  CHECK(optional.optional && !sort.optional);
+  Engine eager(1);
+  const auto want_optional = eager.Rows(optional);
+  const auto want_sort = eager.Rows(sort);
+  for (const auto* shape : {&optional, &sort}) {
+    step = shape->sql + "\n  at the first spill";
+    Engine later(1, 64 << 20, true);
+    creates.Set(Fault::Full, 0);
+    const auto error = later.Error(*shape, shape == &optional ? want_optional : want_sort);
+    creates.Set(Fault::None, 0);
+    CHECK(shape == &optional ? error.empty() : error.find("spill create: " + Text(ENOSPC)) != std::string::npos);
+    step = shape->sql + "\n  after the full disk";
+    CHECK(later.Error(*shape, shape == &optional ? want_optional : want_sort).empty());
+  }
+}
+
+// A runtime that makes its spill directory at the first spill, as the quixote program asks: no directory before, a query
+// that does not spill runs where none can be made, and one that spills fails with the reason.
+void ADirectoryMadeAtTheFirstSpill() {
+  const Directory directory;
+  std::ofstream(directory.path / "file") << "x";
+  const auto spill = [&](const std::filesystem::path& path) {
+    auto runtime = detail::RuntimeAccess::MakeForProgram(
+        {.cpu_threads = 2, .io_threads = 1, .memory_limit = 64 << 20, .spill_directory = path}, true);
+    Session session(runtime, 32 << 20);
+    session.Execute(kTable);
+    CHECK(!std::filesystem::exists(path));
+    CHECK(session.Sql("SELECT count(*) AS n FROM t").Collect().num_rows() == 1);
+    CHECK(!std::filesystem::exists(path));
+    std::string message;
+    try {
+      auto stream = session.Sql(kShapes.front().sql).Stream({.memory_limit = kShapes.front().kib << 10});
+      while (stream.Next()) {
+      }
+    } catch (const EngineError& error) {
+      CHECK(error.code() == ErrorCode::IO);
+      message = error.what();
+    }
+    return message;
+  };
+  const auto cannot = directory.path / "file" / "spill";
+  CHECK(spill(cannot).find(Text(ENOTDIR)) != std::string::npos);
+  const auto can = directory.path / "later";
+  CHECK(spill(can).empty() && std::filesystem::is_directory(can) && std::filesystem::is_empty(can));
+}
 }  // namespace
 
 int main() {
@@ -243,4 +299,6 @@ int main() {
   CHECK(RunWriter::Shared() > 20);
   RUN(ManyFailuresTakeNoRoom());
   RUN(ADirectoryThatCannotBe());
+  RUN(ADirectoryMadeAtTheFirstSpill());
+  RUN(AFullDiskAtTheFirstSpill());
 }

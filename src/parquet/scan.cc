@@ -5794,13 +5794,14 @@ void EnableParquetSql(Session& session) {
   hooks.inspect = [](const Session& s, const std::vector<std::string>& paths) {
     return ScanExpandedParquet(s, paths, std::nullopt, {}, Reader::Sql).schema();
   };
-  hooks.write = [](const Query& query, const std::string& path, std::string_view compression,
-                   std::optional<int> compression_level, bool overwrite, ExecutionOptions options, const std::function<bool()>& cancelled) {
+  hooks.write = [](const Query& query, const std::string& path, const detail::FileWriteOptions& written,
+                   ExecutionOptions options, const std::function<bool()>& cancelled) {
     ParquetWriteOptions wo;
-    wo.overwrite = overwrite;
-    wo.compression_level = compression_level;
-    if (!compression.empty()) wo.compression = detail::ParquetCodec(compression).value();  // The parser has checked it.
-    return detail::parquet_write::StartWrite(query, detail::parquet_write::OpenWriteFile(path, wo.overwrite, cancelled),
+    wo.overwrite = written.overwrite;
+    wo.compression_level = written.compression_level;
+    // The parser has checked it.
+    if (!written.compression.empty()) wo.compression = detail::ParquetCodec(written.compression).value();
+    return detail::parquet_write::StartWrite(query, detail::OpenWriteFile(path, wo.overwrite, cancelled),
                                              wo, options);
   };
   detail::CatalogAccess::SetFormatHooks(session, "parquet", std::move(hooks));

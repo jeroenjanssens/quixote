@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "quixote/sql.h"
 #include "quixote/value.h"
 #include "sink.h"
+#include "sql/file_write_options.h"
 #include "table_function.h"
 
 namespace quixote::detail {
@@ -38,8 +40,14 @@ struct RegisteredScan {
 std::string FoldAscii(std::string_view text);
 // Whether an optional component reads and writes files of this format, by its lower-case name.
 bool KnownFileFormat(std::string_view format);
+// The formats that COPY ... TO can write, a part of those.
+bool KnownWriteFormat(std::string_view format);
 // Display name of a lower-case format name: "parquet" -> "Parquet".
 std::string FileFormatLabel(std::string_view format);
+// The format of a path in FROM 'path': "csv" or "parquet", by its first bytes, its kind and its extension.
+std::string FormatOfPath(const std::string& path);
+// The function that enables SQL access to a format, such as EnableCsvSql.
+std::string EnableFunctionOf(std::string_view format);
 
 // What a file format learned about files when they were registered, for the first statement that
 // reads them. Only the format knows what is inside. It holds no file open.
@@ -55,8 +63,8 @@ struct FileFormatSqlHooks {
   // The last argument may be null. The format has to check that the files are still the same.
   std::function<Query(const Session&, const std::vector<std::string>&, const FileScanOptions&, const std::shared_ptr<const OpenedFiles>&)> scan;
   std::function<Schema(const Session&, const std::vector<std::string>&)> inspect;
-  std::function<SinkExecution(const Query&, const std::string&, std::string_view compression,
-                              std::optional<int> compression_level, bool overwrite, ExecutionOptions, const std::function<bool()>& cancelled)>
+  std::function<SinkExecution(const Query&, const std::string&, const FileWriteOptions&, ExecutionOptions,
+                              const std::function<bool()>& cancelled)>
       write;
 };
 

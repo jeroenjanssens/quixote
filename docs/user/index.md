@@ -454,6 +454,16 @@ component, it also reads and writes [Vortex files](vortex.md).
 
 <div class="qx-col" markdown>
 
+### CSV and the command line
+
+Reads messy [CSV](csv.md): it finds the delimiter, header and types itself, reads
+gzip and pipes, and reports a bad value with its line. The
+[`quixote` program](cli.md) runs SQL over files from a shell and writes CSV.
+
+</div>
+
+<div class="qx-col" markdown>
+
 ### Platforms
 
 Release `0.8.0` has Python wheels for CPython 3.11 through 3.15 on Linux (x86-64

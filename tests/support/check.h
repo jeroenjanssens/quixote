@@ -16,8 +16,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
-// The MSVC runtime ends silently on an uncaught exception; report it as libstdc++ does.
-inline const bool check_reports_uncaught = [] {
+// The MSVC runtime ends silently on an uncaught exception; report it as libstdc++ does. Each thread has a handler of
+// its own there, so a test's thread calls this too.
+inline bool ReportUncaught() {
   std::set_terminate([] {
     try {
       if (auto error = std::current_exception()) std::rethrow_exception(error);
@@ -31,5 +32,6 @@ inline const bool check_reports_uncaught = [] {
     std::abort();
   });
   return true;
-}();
+}
+inline const bool check_reports_uncaught = ReportUncaught();
 #endif

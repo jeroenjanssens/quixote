@@ -1,0 +1,95 @@
+# Gzip is inflated as it is read: a file that starts with the bytes 1f 8b is gzip, whatever its name.
+
+query
+SELECT * FROM 'tests/fixtures/csv/plain.csv.gz' ORDER BY id
+----
+id int64  name utf8      score float64  day date32  flag boolean
+1         ada lovelace  12.5           2024-01-02  true
+2         alan turing   7.0            2023-12-31  false
+3         grace hopper  -0.25          2000-02-29  true
+
+query
+SELECT id, name FROM read_csv('tests/fixtures/csv/plain.csv.gz') ORDER BY id
+----
+id int64  name utf8
+1         ada lovelace
+2         alan turing
+3         grace hopper
+
+# DuckDB chooses the compression by the name, so it reads this file as text.
+skipif duckdb
+query
+SELECT count(*) AS n FROM read_csv('tests/fixtures/csv/gzip_without_name.data')
+----
+n int64
+3
+
+# Members are read one after another, also when one ends inside a row.
+query
+SELECT id, name FROM 'tests/fixtures/csv/members.csv.gz' ORDER BY id
+----
+id int64  name utf8
+1         ada lovelace
+2         alan turing
+3         grace hopper
+
+# Zero bytes after the last member are ignored, as gzip ignores them. DuckDB fails.
+skipif duckdb
+query
+SELECT count(*) AS n FROM 'tests/fixtures/csv/zeros_after.csv.gz'
+----
+n int64
+3
+
+# A gzip file can be read again: here twice in one query.
+query
+SELECT a.id, b.name FROM 'tests/fixtures/csv/plain.csv.gz' a JOIN 'tests/fixtures/csv/plain.csv.gz' b ON a.id = b.id ORDER BY a.id
+----
+id int64  name utf8
+1         ada lovelace
+2         alan turing
+3         grace hopper
+
+# Other bytes after the last member are an error.
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/junk_after.csv.gz'
+----
+has bytes after its gzip data that are neither zeros nor another gzip member
+
+# Once zeros follow the last member, only zeros may.
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/zeros_then_junk.csv.gz'
+----
+has bytes after its gzip data that are neither zeros nor another gzip member
+
+# Each member's CRC and length are checked. DuckDB checks neither.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/bad_crc.csv.gz'
+----
+is not valid gzip: incorrect data check
+
+# DuckDB does not check the length either.
+skipif duckdb
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/bad_length.csv.gz'
+----
+is not valid gzip: incorrect length check
+
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/cut.csv.gz'
+----
+ends inside its gzip data
+
+# Gzip inside gzip is inflated once, and then named.
+statement error Invalid
+SELECT * FROM 'tests/fixtures/csv/twice.csv.gz'
+----
+is compressed with gzip twice
+
+# A glob of gzip files is CSV by the names before .gz, as a file that is not there yet is.
+query
+SELECT count(*) AS n FROM 'tests/fixtures/csv/[mp]*.csv.gz'
+----
+n int64
+6

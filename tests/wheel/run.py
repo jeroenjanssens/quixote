@@ -9,6 +9,8 @@ import runpy
 import shutil
 import subprocess
 import sys
+import sysconfig
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -49,6 +51,38 @@ def main():
         python = ["uv", "run", "--no-project", "--python", sys.executable, "python", "-I"]
         run(*python, ROOT / "tests/python/standalone_parquet.py", ROOT / "tests/consumer/numeric.parquet")
         run(*python, ROOT / "examples/rows.py")
+        # The quixote program that pip puts on PATH starts without Python and reads CSV and Parquet.
+        program = Path(sysconfig.get_path("scripts")) / ("quixote.exe" if sys.platform == "win32" else "quixote")
+        table = Path(tempfile.mkdtemp(prefix="quixote-cli-")) / "cli.csv"
+        table.write_bytes(b"k,v\n1,a\n2,b\n")
+        sql = f"SELECT sum(k) AS s FROM '{table.as_posix()}'; SELECT count(*) AS n FROM '{(ROOT / 'tests/consumer/numeric.parquet').as_posix()}'"
+        print(json.dumps([str(program), "-c", sql]), flush=True)
+        out = subprocess.run([str(program), "-c", sql], stdout=subprocess.PIPE, check=True).stdout  # stderr to the log
+        assert out.startswith(b"s\n3\nn\n"), out
+        shutil.rmtree(table.parent)
+        # Gzip, which the program's own inflater reads.
+        gzip = f"SELECT count(*) AS n FROM '{(ROOT / 'tests/fixtures/csv/plain.csv.gz').as_posix()}'"
+        out = subprocess.run([str(program), "-c", gzip], stdout=subprocess.PIPE, check=True).stdout
+        assert out == b"n\n3\n", out
+        # A reader that stops early, as `| head` does, ends the program with 0 and no message, on Windows too.
+        with tempfile.TemporaryFile() as errors:
+            reader = subprocess.Popen([str(program), "-c", "SELECT range AS i FROM range(1000000000)"],
+                                      stdout=subprocess.PIPE, stderr=errors)
+            try:
+                assert reader.stdout.read(16)
+                reader.stdout.close()
+                status = reader.wait(timeout=60)
+            finally:
+                if reader.poll() is None:
+                    reader.kill()
+                    reader.wait()
+            errors.seek(0)
+            message = errors.read()
+        assert status == 0 and not message, (status, message)
+        if sys.platform != "win32":  # The program's page shows a POSIX shell.
+            shown = subprocess.run(["sh", str(ROOT / "examples/cli_csv.sh")], stdout=subprocess.PIPE, check=True,
+                                   env={**os.environ, "PATH": f"{program.parent}{os.pathsep}{os.environ['PATH']}"})
+            assert shown.stdout.endswith(b"range\n0\n1\n"), shown.stdout
         dependencies = set(loaded()) - baseline_libraries
         if sys.platform == "win32":
             forbidden = ("arrow", "parquet", "thrift", "zstd", "brotli", "snappy", "lz4", "tbb", "boost",
@@ -87,6 +121,7 @@ def main():
             run(*python, ROOT / "scripts/check_sql_tests.py", engine, build / ("sqltest.exe" if sys.platform == "win32" else "sqltest"), ROOT / "tests/sql")
         run(*python, ROOT / "examples/getting_started.py")
         run(*python, ROOT / "examples/parquet_roundtrip.py")
+        run(*python, ROOT / "examples/csv_messy.py")
         run(*python, ROOT / "examples/sql.py")
         run(*python, ROOT / "examples/polars_sql.py")
         run(*python, ROOT / "examples/sql_parquet.py")

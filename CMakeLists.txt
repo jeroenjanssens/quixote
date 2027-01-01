@@ -29,6 +29,7 @@ option(QUIXOTE_BUILD_TBB "Build the optional shared-oneTBB CPU executor" OFF)
 option(QUIXOTE_BUILD_PARQUET "Build the optional scheduled Parquet scan" OFF)
 option(QUIXOTE_BUILD_VORTEX "Build the optional Vortex scan and writer (needs a pinned Vortex checkout)" OFF)
 option(QUIXOTE_BUILD_ADBC "Build the ADBC 1.1 driver" ON)
+option(QUIXOTE_BUILD_CLI "Build the quixote command-line program" ON)
 option(QUIXOTE_TEST_ARROW_REFERENCE "Build tests using official Arrow/Parquet reference libraries" OFF)
 option(QUIXOTE_TASK_TRACE "Build benchmark-only scheduler instrumentation" OFF)
 mark_as_advanced(QUIXOTE_TASK_TRACE)
@@ -107,6 +108,7 @@ add_library(quixote_core STATIC src/error.cc src/value.cc src/stack_guard.cc src
   src/digest.cc src/one_row.cc
   src/iterate.cc src/date_ops.cc src/time_zone.cc src/date_lanes.cc src/format_ops.cc src/text_lengths.cc src/math_ops.cc src/range_selection.cc src/simd_filter.cc src/selection.cc src/decimal_reduce.cc src/decimal_lanes.cc
   src/cast_text.cc src/host_aggregate.cc src/host_function.cc src/flat_lists.cc src/list_apply.cc src/list_join.cc src/list_order.cc src/list_reduce.cc src/list_search.cc src/list_series.cc src/list_unnest.cc src/map_pack.cc src/active_statement.cc src/cancel_token.cc
+ src/write_file.cc src/output_file.cc
   src/conditional_ops.cc src/filtered_collect.cc src/page_heap.cc src/masked_projection.cc src/masked_reduce.cc
   src/column_range.cc
   src/sql/catalog.cc src/sql/types.cc src/sql/parser.cc src/sql/cardinality.cc src/sql/join_order.cc
@@ -225,8 +227,64 @@ target_include_directories(quixote_interchange PRIVATE src third_party/nanoarrow
 target_compile_definitions(quixote_interchange PRIVATE NANOARROW_DLL=)
 target_link_libraries(quixote_interchange PUBLIC Quixote::core)
 
-install(TARGETS quixote_core quixote_thread_pool quixote_interchange EXPORT QuixoteTargets
+# CSV reading and writing need nothing beyond the core and a private inflater for gzip, so they are always built.
+include(cmake/ZlibNg.cmake)
+add_library(quixote_csv STATIC src/csv/tokenizer.cc src/csv/values.cc src/csv/sniff.cc src/csv/file.cc src/csv/csv_scan.cc
+  src/csv/csv.cc src/csv/write.cc)
+add_library(Quixote::csv ALIAS quixote_csv)
+set_target_properties(quixote_csv PROPERTIES EXPORT_NAME csv)
+target_include_directories(quixote_csv PRIVATE src)
+target_link_libraries(quixote_csv PUBLIC Quixote::core PRIVATE quixote_zlib_ng)
+if(BUILD_TESTING)
+  add_executable(csv_tokenizer_test tests/native/csv_tokenizer_test.cc)
+  target_include_directories(csv_tokenizer_test PRIVATE src tests/support)
+  target_link_libraries(csv_tokenizer_test PRIVATE Quixote::csv)
+  add_test(NAME csv_tokenizer COMMAND csv_tokenizer_test)
+  set_tests_properties(csv_tokenizer PROPERTIES LABELS csv TIMEOUT 60)
+  add_executable(csv_values_test tests/native/csv_values_test.cc)
+  target_include_directories(csv_values_test PRIVATE src tests/support)
+  target_link_libraries(csv_values_test PRIVATE Quixote::csv)
+  add_test(NAME csv_values COMMAND csv_values_test)
+  set_tests_properties(csv_values PROPERTIES LABELS csv TIMEOUT 60)
+  add_executable(csv_sniff_test tests/native/csv_sniff_test.cc)
+  target_include_directories(csv_sniff_test PRIVATE src tests/support)
+  target_link_libraries(csv_sniff_test PRIVATE Quixote::csv)
+  add_test(NAME csv_sniff COMMAND csv_sniff_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/csv)
+  add_executable(csv_file_test tests/native/csv_file_test.cc)
+  target_include_directories(csv_file_test PRIVATE src tests/support)
+  target_link_libraries(csv_file_test PRIVATE Quixote::csv quixote_zlib_ng)
+  add_test(NAME csv_file COMMAND csv_file_test)
+  add_executable(csv_scan_test tests/native/csv_scan_test.cc)
+  target_include_directories(csv_scan_test PRIVATE src tests/support)
+  target_link_libraries(csv_scan_test PRIVATE Quixote::csv quixote_zlib_ng)
+  # Every read has a runtime of its own, which takes minutes under GCC's sanitizers, so the files are split.
+  foreach(part RANGE 7)
+    add_test(NAME csv_scan_${part} COMMAND csv_scan_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/csv ${part})
+    set_tests_properties(csv_scan_${part} PROPERTIES LABELS csv TIMEOUT 120 PROCESSORS 2)
+  endforeach()
+  add_executable(csv_api_test tests/native/csv_api_test.cc)
+  target_include_directories(csv_api_test PRIVATE src tests/support)
+  target_link_libraries(csv_api_test PRIVATE Quixote::csv)
+  add_test(NAME csv_api COMMAND csv_api_test)
+  add_executable(csv_write_test tests/native/csv_write_test.cc)
+  target_include_directories(csv_write_test PRIVATE src tests/support)
+  target_link_libraries(csv_write_test PRIVATE Quixote::csv)
+  add_test(NAME csv_write COMMAND csv_write_test)
+  set_tests_properties(csv_write PROPERTIES LABELS csv TIMEOUT 60)
+  add_executable(write_stream_test tests/native/write_stream_test.cc)
+  target_include_directories(write_stream_test PRIVATE src tests/support)
+  target_link_libraries(write_stream_test PRIVATE Quixote::core)
+  add_test(NAME write_stream COMMAND write_stream_test)
+  set_tests_properties(write_stream PROPERTIES LABELS "core;csv" TIMEOUT 10)
+  set_tests_properties(csv_api PROPERTIES LABELS csv TIMEOUT 60)
+  set_tests_properties(csv_sniff PROPERTIES LABELS csv TIMEOUT 60)
+  set_tests_properties(csv_file PROPERTIES LABELS csv TIMEOUT 60)
+endif()
+
+install(TARGETS quixote_core quixote_thread_pool quixote_interchange quixote_csv quixote_zlib_ng EXPORT QuixoteTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Development)
+install(FILES third_party/licenses/zlib-ng-LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/quixote/licenses
+  COMPONENT Development)
 install(DIRECTORY include/quixote DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   COMPONENT Development)
 install(EXPORT QuixoteTargets NAMESPACE Quixote::
@@ -252,7 +310,7 @@ install(FILES third_party/licenses/arrow-LICENSE.txt third_party/licenses/arrow-
 if(QUIXOTE_BUILD_PARQUET)
   include(cmake/Zstd.cmake)
   include(cmake/Brotli.cmake)
-  add_library(quixote_parquet STATIC src/parquet/scan.cc src/parquet/column.cc src/parquet/nested_reader.cc src/parquet/write_file.cc
+  add_library(quixote_parquet STATIC src/parquet/scan.cc src/parquet/column.cc src/parquet/nested_reader.cc src/parquet/index_spool.cc
     src/parquet/write.cc src/parquet/output_file.cc src/parquet/write_metadata.cc src/parquet/arrow_schema.cc
     src/parquet/block_codec.cc src/parquet/bloom_filter.cc src/parquet/gzip_codec.cc src/parquet/brotli_codec.cc src/parquet/page.cc src/parquet/file_metadata.cc src/parquet/common_columns.cc src/parquet/table_columns.cc src/parquet/made_up_column.cc src/parquet/rle.cc src/parquet/delta.cc
     src/parquet/write_values.cc src/parquet/write_dictionary.cc src/parquet/write_delta.cc src/vendor/parquet/parquet_types.cpp
@@ -673,7 +731,7 @@ if(QUIXOTE_BUILD_ADBC)
   target_compile_definitions(quixote_adbc PRIVATE NANOARROW_DLL= QUIXOTE_ADBC_VERSION="${quixote_adbc_version}")
   # adbc.h marks its functions dllimport on Windows; this archive defines them.
   target_compile_definitions(quixote_adbc PUBLIC $<$<PLATFORM_ID:Windows>:ADBC_EXPORT=>)
-  target_link_libraries(quixote_adbc PUBLIC Quixote::interchange)
+  target_link_libraries(quixote_adbc PUBLIC Quixote::interchange Quixote::csv)
   if(QUIXOTE_BUILD_PARQUET)
     target_link_libraries(quixote_adbc PUBLIC Quixote::parquet)
     target_compile_definitions(quixote_adbc PRIVATE QUIXOTE_ADBC_PARQUET=1)
@@ -753,6 +811,39 @@ if(QUIXOTE_BUILD_ADBC)
   endif()
 endif()
 
+if(QUIXOTE_BUILD_CLI)
+  # The quixote program: SQL in, CSV out. It reads CSV, and Parquet when the build has it.
+  add_executable(quixote_cli src/cli/main.cc)
+  set_target_properties(quixote_cli PROPERTIES OUTPUT_NAME quixote)
+  target_include_directories(quixote_cli PRIVATE src)
+  target_link_libraries(quixote_cli PRIVATE Quixote::csv)
+  if(QUIXOTE_BUILD_PARQUET)
+    target_link_libraries(quixote_cli PRIVATE Quixote::parquet)
+    target_compile_definitions(quixote_cli PRIVATE QUIXOTE_CLI_PARQUET=1)
+  endif()
+  target_compile_definitions(quixote_cli PRIVATE QUIXOTE_VERSION="${quixote_python_version}")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+     AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+    # It runs where the wheels run: the C++ runtime is linked in, glibc is not. Not with sanitizers: GCC's ASan finds
+    # the __cxa_throw it intercepts in a shared libstdc++. And without -static-libgcc: std::call_once runs its function
+    # through glibc, which unwinds with the shared libgcc, so an error thrown there would end the program.
+    target_link_options(quixote_cli PRIVATE -static-libstdc++)
+  endif()
+  install(TARGETS quixote_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Development)
+  if(QUIXOTE_BUILD_PYTHON AND DEFINED SKBUILD_SCRIPTS_DIR)
+    # In the wheel's scripts, so that pip puts it on PATH and it starts without Python.
+    install(TARGETS quixote_cli RUNTIME DESTINATION ${SKBUILD_SCRIPTS_DIR} COMPONENT Python)
+  endif()
+  if(BUILD_TESTING AND NOT WIN32)
+    add_executable(cli_test tests/native/cli_test.cc)
+    target_compile_features(cli_test PRIVATE cxx_std_20)
+    target_include_directories(cli_test PRIVATE tests/support)
+    add_dependencies(cli_test quixote_cli)
+    add_test(NAME cli COMMAND cli_test $<TARGET_FILE:quixote_cli> ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/csv)
+    set_tests_properties(cli PROPERTIES LABELS "cli;csv" TIMEOUT 120 PROCESSORS 4)
+  endif()
+endif()
+
 if(QUIXOTE_BUILD_PYTHON)
   find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
   execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
@@ -801,7 +892,7 @@ if(QUIXOTE_BUILD_PYTHON)
   target_include_directories(_native PRIVATE src third_party/nanoarrow/include)
   # Other packages that use nanobind keep their own types, error handlers and leak report.
   target_compile_definitions(_native PRIVATE NANOARROW_DLL= NB_DOMAIN=quixote)
-  target_link_libraries(_native PRIVATE Quixote::interchange)
+  target_link_libraries(_native PRIVATE Quixote::interchange Quixote::csv)
   if(QUIXOTE_BUILD_PARQUET)
     target_link_libraries(_native PRIVATE Quixote::parquet)
     target_compile_definitions(_native PRIVATE QUIXOTE_WITH_PARQUET=1)
@@ -822,6 +913,7 @@ if(QUIXOTE_BUILD_PYTHON)
     target_link_libraries(_quixote_test PRIVATE Quixote::core)
   endif()
   install(TARGETS _native LIBRARY DESTINATION quixote COMPONENT Python)
+  install(FILES third_party/licenses/zlib-ng-LICENSE.txt DESTINATION quixote/licenses COMPONENT Python)
   install(FILES third_party/nanoarrow/LICENSE.txt
     DESTINATION quixote/licenses RENAME nanoarrow-LICENSE.txt COMPONENT Python)
   install(FILES third_party/nanoarrow/NOTICE.txt

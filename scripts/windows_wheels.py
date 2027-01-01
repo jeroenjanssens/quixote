@@ -87,7 +87,11 @@ def verify_pe_dependencies(wheel, *, abi, objdump):
             adbc_member = "quixote/quixote_adbc.dll"
             if adbc_member not in names:
                 raise ValueError(f"missing {adbc_member} in {wheel.name}")
-            for member, expect_python in [(native_members[0], True), (adbc_member, False)]:
+            # The quixote program, which pip puts on PATH: it starts without Python.
+            program_members = [n for n in names if re.fullmatch(r"[^/]+\.data/scripts/quixote\.exe", n)]
+            if len(program_members) != 1:
+                raise ValueError(f"expected one quixote.exe in the scripts of {wheel.name}: {program_members}")
+            for member, expect_python in [(native_members[0], True), (adbc_member, False), (program_members[0], False)]:
                 extracted = temp_dir / Path(member).name
                 extracted.write_bytes(archive.read(member))
                 output = subprocess.check_output([str(objdump), "-p", str(extracted)], text=True)

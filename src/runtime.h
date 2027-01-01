@@ -231,7 +231,12 @@ struct RuntimeAccess {
   static std::shared_ptr<MemoryLedger> Ledger(const SessionBinding&);
   static std::shared_ptr<Runtime> Make(RuntimeOptions options,
       std::unique_ptr<Executor> (*make_cpu)(std::size_t), std::unique_ptr<Executor> (*make_waiting)() = MakeWaitingThreads,
-      std::unique_ptr<Executor> (*make_io)(std::size_t) = MakeThreadPool);
+      std::unique_ptr<Executor> (*make_io)(std::size_t) = MakeThreadPool, bool spill_later = false);
+  // Runtime::Make for a program that may run one small query. Its pools start most of their threads when there is work
+  // for them. With `spill_later` the spill directory is made and checked at the first spill, which reports what fails.
+  static std::shared_ptr<Runtime> MakeForProgram(RuntimeOptions options, bool spill_later) {
+    return Make(std::move(options), MakeGrowingThreadPool, MakeWaitingThreads, MakeGrowingThreadPool, spill_later);
+  }
   // Cancels the queries that run now and waits for them, but not longer than `wait`. Returns how many
   // tasks are left, at least one for each query. The runtime stays open.
   static std::size_t CancelQueries(Runtime& runtime, std::chrono::milliseconds wait);
@@ -247,7 +252,10 @@ struct RuntimeAccess {
   static std::size_t Queries(const SessionBinding& binding);
   static uint64_t MemoryLimit(const SessionBinding&, std::optional<uint64_t> override);
   // The limit of this session is the usual one, and nobody has asked for it.
-  static void LetQueriesGrow(const Session& session) noexcept;
+  // `runs_alone`: no file of the application that a query reads or writes, and no pipe, can wait for another query of the
+  // runtime. Else such a query does not grow, see CallsApplication().
+  static void LetQueriesGrow(const Session& session, bool runs_alone = false) noexcept;
+  static bool RunsAlone(const SessionBinding&) noexcept;
   // How much a query may ask for beyond that, or zero if somebody has set its limit.
   static uint64_t MostMemory(const SessionBinding&, std::optional<uint64_t> override);
   static std::shared_ptr<QueryState> Start(Session& session, Invocation invoke,

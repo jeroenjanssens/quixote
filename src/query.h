@@ -120,6 +120,8 @@ struct QueryAccess {
   // The same as ScanPlan::HasNoValues(). This looks at the nulls of a table in memory.
   static NoValues HasNoValues(const Query&, std::string_view column);
   static const struct QueryData& Data(const Query&);
+  // Whether it is certain that no step of the query has more than a few rows, nor much text, so that one thread is enough.
+  static bool HasFewRows(const Query&);
   static const std::shared_ptr<const struct QueryData>& Share(const Query&);
   static Query Of(std::shared_ptr<const struct QueryData>);
   static SinkExecution StartSink(const Query&, SinkFactory, std::size_t preparations, ExecutionOptions = {},

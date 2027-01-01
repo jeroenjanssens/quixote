@@ -4,7 +4,7 @@
 #include <cstdint>
 #include "quixote/parquet.h"
 #include "sink.h"
-#include "write_file.h"
+#include "index_spool.h"
 
 namespace quixote::detail::parquet_write {
 // How many bytes of texts or list values a page has at most, if the rows of a row group are about equally long. A page is in memory
