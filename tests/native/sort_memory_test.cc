@@ -23,6 +23,7 @@
 #include "show_row.h"
 #include "sort.h"
 #include "test_platform.h"
+#include "topk_cutoff.h"
 #include "utf8.h"
 
 using namespace quixote;
@@ -141,7 +142,11 @@ struct Driver {
   int64_t batches = kBatches;
   std::mt19937 random{};
   std::function<void(QueryBudget&)> before_step = [](QueryBudget&) {};
+  size_t contexts = 1;
+  int64_t keys = 50;         // different ones
+  int64_t wanted = INT64_MAX;  // Of a sort with a limit, which tells the source what cannot win any more.
   int64_t given = 0, got = 0;  // batches in, rows out
+  int64_t before_bound = 0;    // How many of the rows that it took come before the last bound or are the bound. Zero without one.
   uint64_t most_held = 0;      // what the stage said that it holds
   bool failed = false;         // whether the memory was not enough for a sort without rows
 
@@ -150,7 +155,7 @@ struct Driver {
     const auto caller = std::make_shared<QueryBudget>(std::make_shared<MemoryLedger>(), 64 << 20);
     const Schema schema{{{"k", Type::Int64, false, {}}, {"i", Type::Int64, false, {}}, {"v", third, false, {}}}, {}};
     const int64_t rows = long_texts ? 2 : kBatchRows, all = batches * rows;
-    const auto key = [&](int64_t i) { return (long_texts ? i / 2 : i) * 7919 % (long_texts ? 5 : 50); };  // Two long rows of a batch are equal.
+    const auto key = [&](int64_t i) { return (long_texts ? i / 2 : i) * 7919 % (long_texts ? 5 : keys); };  // Two long rows of a batch are equal.
     const auto runtime = MakeTestRuntime({1, 1, 16 << 20, disk});
     Session session(runtime, limit);
     const auto channel = std::make_shared<OutputState>(), output = std::make_shared<OutputState>();
@@ -159,8 +164,15 @@ struct Driver {
     std::iota(order.begin(), order.end(), 0);
     if (!ordered) std::ranges::shuffle(order, random);
     const auto plan = std::make_shared<BoundPlan>(BindSort(BindInput(schema), {{"k"}}));
-    auto invoke = MakeSortPipeline(std::make_shared<Input>(schema, channel), plan, output, false);
-    int64_t last = -1;
+    std::vector<int64_t> sorted(all);  // The places of the rows in the output.
+    std::iota(sorted.begin(), sorted.end(), 0);
+    std::ranges::stable_sort(sorted, {}, key);
+    TopKCutoff::View bound;
+    if (wanted < all) {
+      plan->row_limit = wanted;
+      channel->cutoff = std::make_shared<TopKCutoff>(0, Type::Int64, plan->order.front(), true);
+    }
+    auto invoke = MakeSortPipeline(std::make_shared<Input>(schema, channel), plan, output, false, contexts);
     const auto batch = [&](const std::shared_ptr<QueryBudget>& budget, int64_t first) {
       std::vector<Column> columns;
       const auto numbers = [&](const auto& number) {
@@ -194,30 +206,38 @@ struct Driver {
       }
       const auto result = invoke(query, index);
       most_held = std::max(most_held, output->Held());
+      if (const auto last = bound.version; wanted < all) {
+        channel->cutoff->Refresh(bound);
+        if (bound.version != last) {
+          before_bound = 0;
+          for (int64_t b = 0; b < given - (channel->batch ? 1 : 0); ++b)
+            for (int64_t i = order[b] * rows; i < (order[b] + 1) * rows; ++i) before_bound += TopKCutoff::Bound{channel->cutoff->Rank(key(i)), uint64_t(i)} <= bound.bound;
+          CHECK(before_bound >= wanted);  // Else it would drop a row that can win.
+        }
+      }
       if (const auto out = output->TakeBatch()) {
         const auto number = [&](size_t c, uint64_t row) { return reinterpret_cast<const int64_t*>(Columns(*out)[c].values.data())[Columns(*out)[c].offset + row]; };
         for (uint64_t row = 0; row < out->num_rows(); ++row, ++got) {
-          const auto k = number(0, row), i = number(1, row);
-          CHECK(k == key(i) && k * all + i > last);  // Equal keys in the order of the input.
-          last = k * all + i;
+          const auto i = number(1, row);
+          CHECK(got < all && i == sorted[got] && number(0, row) == key(i));  // Equal keys in the order of the input.
         }
       }
       return result == InvokeResult::Finished ? result : InvokeResult::Ready;
-    });
+    }, {}, {}, contexts);
     try {
       query->Wait();
     } catch (const EngineError& error) {
       if (all || error.code() != ErrorCode::ResourceLimit) throw;
       failed = true;
     }
-    CHECK(got == all);
+    CHECK(got == std::min(all, wanted));
     invoke = nullptr;
     before_step = {};  // With all that it holds.
     const auto stats = runtime->stats();
     CHECK(stats.working_live_bytes == 0 && std::filesystem::is_empty(disk));
     return stats.total_spilled_bytes;
   }
-  static uint64_t Room(const QueryBudget& budget) { return budget.state()->limit - std::min(budget.state()->limit, budget.state()->Used()); }
+  static uint64_t Room(const QueryBudget& budget) { return budget.state()->Room(); }
 };
 constexpr uint64_t kRowBytes = uint64_t{kRows} * 24;
 
@@ -285,6 +305,27 @@ void ASortHeedsTheOthers(const std::filesystem::path& disk) {
     return merges.Run();
   };
   CHECK(written(64) > written(1) * 3 / 2);
+  // The memory stays short from the first batch on. So a run has one batch, and one context orders it.
+  sort_step_rows.order = 10;
+  Driver one{.disk = disk, .before_step = [](QueryBudget& budget) { budget.state()->will_need = 900 << 10; }, .contexts = 2};
+  CHECK(one.Run() >= kRowBytes);
+}
+
+// A sort with a limit needs several times as many rows as that to find a bound among them. Here others have most of the memory, so it
+// writes runs before it has as many. The marks of the runs give a bound nevertheless. It is the closer the more marks there is room for.
+void ShortRunsFindABound(const std::filesystem::path& disk) {
+  for (const size_t heap : {0, 16384})  // All rows of a run, or only the best ones.
+    for (const int64_t keys : {7, 50, 11987})
+      for (const uint64_t limit : {1 << 20, 8 << 20}) {
+        const Free free(4 << 10);
+        sort_step_rows.spill_heap = sort_step_rows.heap = heap;
+        Driver sort{.disk = disk, .ordered = false, .limit = limit, .keys = keys, .wanted = 2000};
+        sort.before_step = [limit, taken = std::make_shared<MutableBuffer>()](QueryBudget& budget) {
+          if (!taken->size()) *taken = MutableBuffer::Allocate(std::shared_ptr<QueryBudget>(std::shared_ptr<void>(), &budget), limit - (664 << 10));
+        };
+        // The driver checks after each step that the bound drops no row that can win.
+        CHECK(sort.Run() && sort.before_bound && (limit == 1 << 20 || sort.before_bound < sort.wanted * 3 / 2));
+      }
 }
 
 // Without rows there is nothing to write that would give memory back.
@@ -316,7 +357,44 @@ void LongRowsKeepTheirPlaces(const std::filesystem::path& disk) {
     CHECK(sort.Run() > 48 * 40'000);
   }
 }
+// With so many columns, the lists of them take more than the rows. A sort does not merge fewer runs at a time for that, or it would
+// write the rows many times.
+void ManyColumnsAreNotWrittenOften(const std::filesystem::path& disk) {
+  const auto runtime = MakeTestRuntime({1, 1, 64 << 20, disk});
+  Session session(runtime, 32 << 20);
+  sort_step_rows.output = 25;
+  session.RegisterTable("few", session.Sql("SELECT i FROM range(600) AS r(i) ORDER BY i * 7919 % 601").Collect());
+  sort_step_rows = {};
+  std::string sql = "SELECT i";
+  for (int c = 0; c < 300; ++c) sql += ", i + " + std::to_string(c) + " AS d" + std::to_string(c);
+  auto stream = session.Sql(sql + " FROM few ORDER BY i").Stream({.memory_limit = 600 << 10});
+  uint64_t count = 0;
+  while (const auto batch = stream.Next()) count += batch->num_rows();
+  const auto written = runtime->stats().total_spilled_bytes, once = count * 301 * sizeof(int64_t);
+  std::cout << "  " << written << " bytes written for " << once << std::endl;
+  CHECK(count == 600 && written > once && written < 4 * once);
+}
+
 // A sorted table stands beside the rows that it is made of. The sort knows how large it will be.
+// A sort that just misses its memory has nearly as many rows as fit. One context alone must not order them all, so the sort takes
+// fewer of them at once. A context that orders alone does that in many steps. The others share out larger parts.
+void AllContextsOrderARun(Queries& queries, const std::filesystem::path& disk) {
+  const Free free(1 << 10);
+  sort_step_rows.order = 100;
+  size_t alone = 0, shared = 0, on_disk = 0;
+  for (uint64_t limit = 2 << 20; limit > 500'000; limit -= limit / 50) {
+    Session session(MakeTestRuntime({4, 1, 64 << 20, disk}), limit);
+    queries.Register(session);
+    const auto profile = *session.Sql("SELECT sum(n * y) AS s FROM (SELECT y, row_number() OVER (ORDER BY k, x) AS n FROM t) AS q").Collect({.profile = true}).profile();
+    if (std::ranges::none_of(profile.operators, [](const auto& step) { return step.spill_bytes_written > 0; })) continue;
+    ++on_disk;
+    alone += std::ranges::count(profile.spans, "Sort.Order", &TraceSpan::name);
+    shared += std::ranges::count(profile.spans, "Sort.Radix", &TraceSpan::name);
+  }
+  std::cout << "  " << on_disk << " sorts on disk, " << alone << " steps of one context, " << shared << " shared ones" << std::endl;
+  CHECK(on_disk > 10 && alone < shared);
+}
+
 void ATableOfTheRows(Queries& queries, const std::filesystem::path& disk) {
   const std::string sql = "SELECT k, x, i, y FROM " + made + " AS a ORDER BY k, x";
   const auto expected = queries.Run(sql, 1, 64 << 20, disk);
@@ -375,9 +453,12 @@ int main(int argc, char** argv) {
   }
   RUN(ASortHeedsTheOthers(disk.path));
   RUN(OthersTakeMemoryAtAnyMoment(disk.path));
+  RUN(ShortRunsFindABound(disk.path));
   RUN(NoRowsAndNoMemory(disk.path));
   RUN(LongTextsOfTheCaller(disk.path));
   RUN(LongRowsKeepTheirPlaces(disk.path));
+  RUN(ManyColumnsAreNotWrittenOften(disk.path));
+  RUN(AllContextsOrderARun(queries, disk.path));
   RUN(ATableOfTheRows(queries, disk.path));
   RUN(MoreMemoryNeverFails(queries, disk.path));
 }

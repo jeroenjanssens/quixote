@@ -608,7 +608,11 @@ echo "SELECT 1" | quixote
   `QUIXOTE_THREADS`, `QUIXOTE_MEMORY_LIMIT` and `QUIXOTE_SPILL_DIR`, set the
   runtime. By default it uses the host's CPUs, with their affinity and cgroup
   limits, the host's memory limit, and a spill directory under `$TMPDIR` that
-  is made at the first spill and removed at exit.
+  is made at the first spill and removed at exit. Queries run one at a time, so
+  each may grow from a quarter to half of the memory limit before it goes to
+  disk, as with the default limits of the library. Stdout is an `OutputFile`,
+  which could start another query and wait for it if it were the application's.
+  The program's own cannot, and says so.
 - An error goes to stderr with exit status 1. A wrong argument exits with 2.
   The program ignores `SIGPIPE`. When stdout is closed (`EPIPE`), the query is
   cancelled and the program exits with status 0 and no message. Any other

@@ -50,6 +50,7 @@ def main():
         assert all(util.find_spec(name) is None for name in ["pyarrow", "polars"])
         python = ["uv", "run", "--no-project", "--python", sys.executable, "python", "-I"]
         run(*python, ROOT / "tests/python/standalone_parquet.py", ROOT / "tests/consumer/numeric.parquet")
+        run(*python, ROOT / "examples/rows.py")
         # The quixote program that pip puts on PATH starts without Python and reads CSV and Parquet.
         program = Path(sysconfig.get_path("scripts")) / ("quixote.exe" if sys.platform == "win32" else "quixote")
         table = Path(tempfile.mkdtemp(prefix="quixote-cli-")) / "cli.csv"
@@ -130,6 +131,8 @@ def main():
         run(*python, ROOT / "examples/asof_join.py")
         run(*python, ROOT / "examples/fill_gaps.py")
         run(*python, ROOT / "examples/window_join.py")
+        run(*python, ROOT / "examples/valid_at_start.py")
+        run(*python, ROOT / "examples/mean_over_time.py")
         run(*python, ROOT / "examples/trailing_price.py")
         run(*python, ROOT / "examples/named_calculation.py")
         run(*python, ROOT / "examples/sql_recursive.py")

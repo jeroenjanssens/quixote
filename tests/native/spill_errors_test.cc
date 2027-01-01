@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -24,12 +25,15 @@
 
 #include "batch.h"
 #include "check.h"
+#include "nobody_asks.h"
 #include "quixote/error.h"
 #include "quixote/sql.h"
 #include "run_test.h"
 #include "runtime.h"
+#include "run_writer.h"
 #include "runtime_factory.h"
 #include "show_row.h"
+#include "sort.h"
 #include "test_platform.h"
 
 namespace {
@@ -70,9 +74,9 @@ ssize_t Transfer(Call& call, int file, size_t size, Real&& real) {
 // These stand in for those of the system.
 #define REAL(name) reinterpret_cast<decltype(&name)>(dlsym(RTLD_NEXT, #name))
 extern "C" {
-ssize_t write(int file, const void* data, size_t bytes) {
-  static const auto real = REAL(write);
-  return Transfer(writes, file, bytes, [&](size_t size) { return real(file, data, size); });
+ssize_t pwrite(int file, const void* data, size_t bytes, off_t offset) {
+  static const auto real = REAL(pwrite);
+  return Transfer(writes, file, bytes, [&](size_t size) { return real(file, data, size, offset); });
 }
 ssize_t pread(int file, void* data, size_t bytes, off_t offset) {
   static const auto real = REAL(pread);
@@ -125,7 +129,7 @@ const std::vector<Shape> kShapes{
 struct Engine {
   // `later`: the directory is made at the first spill.
   explicit Engine(unsigned threads, uint64_t disk = 64 << 20, bool later = false)
-      : threads(threads), runtime(Make({.cpu_threads = threads, .io_threads = 1, .memory_limit = 64 << 20, .spill_directory = directory.path / "spill", .max_spill_bytes = disk}, later)), session(runtime, 32 << 20) { session.Execute(kTable); }
+      : threads(threads), runtime(Make({.cpu_threads = threads, .io_threads = threads, .memory_limit = 64 << 20, .spill_directory = directory.path / "spill", .max_spill_bytes = disk}, later)), session(runtime, 32 << 20) { session.Execute(kTable); }
   static std::shared_ptr<Runtime> Make(RuntimeOptions options, bool later) {
     return later ? detail::RuntimeAccess::MakeForProgram(options, true) : MakeTestRuntime(options);
   }
@@ -184,6 +188,7 @@ void EachCallThatFails(unsigned threads) try {
     };
     const auto fails = [&](Call& call, Fault fault, int64_t all, const std::string& message) {
       for (const auto from : {int64_t{0}, int64_t{1}, all / 2, all - 1}) {
+        if (from >= all) continue;  // A sort can do with a single file.
         const auto [reached, error] = run(call, fault, from);
         CHECK(reached ? error.find(message) != error.npos : error.empty());
         CHECK(reached || threads > 1);
@@ -284,8 +289,14 @@ void ADirectoryMadeAtTheFirstSpill() {
 }  // namespace
 
 int main() {
+  const NobodyAsksTheSystem quiet;
   RUN(EachCallThatFails(1));
   RUN(EachCallThatFails(4));
+  // With such short blocks, several threads write a run of a sort to the same file at once.
+  sort_step_rows.piece = 4 << 10;
+  RUN(EachCallThatFails(4));
+  std::cout << "  " << RunWriter::Shared() << " runs written by several threads" << std::endl;
+  CHECK(RunWriter::Shared() > 20);
   RUN(ManyFailuresTakeNoRoom());
   RUN(ADirectoryThatCannotBe());
   RUN(ADirectoryMadeAtTheFirstSpill());

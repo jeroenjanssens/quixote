@@ -289,6 +289,10 @@ int main(int argc, char** argv) {
                                 .env = {"TMPDIR=" + locked.string()}});
       Expect(spill, 1, spill.out.empty() ? "" : "n\n", "a spill to an unwritable TMPDIR");  // perhaps the header
       CHECK(Contains(spill.err, std::filesystem::canonical(locked).string()));
+      // A query that is alone gets up to half of the limit before it goes there. This one needs more than a quarter.
+      Expect(Start({.args = {"--threads", "2", "--memory-limit", "320MB", "-c",
+                             "SELECT count(*) AS n FROM (SELECT md5(range::VARCHAR) AS h FROM range(1000000) ORDER BY h)"},
+                    .env = {"TMPDIR=" + locked.string()}}), 0, "n\n1000000\n", "a sort in more than a quarter of the memory");
     }
     std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
   }

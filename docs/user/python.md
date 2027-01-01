@@ -74,6 +74,7 @@ See [Profile a query](profiling.md) for operator timings, memory use and executi
 - Build typed literals with `qe.lit()` or typed helpers. `qe.lit()` maps Python
   `int` to Int64, `float` to Float64, `bool` to Boolean, `str` to Utf8, `bytes` to Binary,
   `datetime.date` to Date32, `datetime.time` to Time64 in microseconds,
+  `datetime.timedelta` to a Duration in microseconds,
   `decimal.Decimal` to Decimal128, and a naive or UTC
   `datetime.datetime` to a microsecond timestamp. Use helpers such as
   `qe.lit_int8(-128)`, `qe.lit_uint64(2**64 - 1)` and `qe.lit_float32(1.5)` for
@@ -84,7 +85,11 @@ See [Profile a query](profiling.md) for operator timings, memory use and executi
   `qe.Type.utf8`, `qe.Type.date32` and `qe.Type.uint16`. The others are calls:
   `qe.Type.decimal128(12, 2)`, `qe.Type.date64()`, `qe.Type.large_utf8()`,
   `qe.Type.large_binary()`, `qe.Type.binary()`, `qe.Type.time("us")`,
-  `qe.Type.timestamp("us")` and `qe.Type.timestamp("us", tz="UTC")`.
+  `qe.Type.duration("us")`, `qe.Type.timestamp("us")` and `qe.Type.timestamp("us", tz="UTC")`.
+- Subtract two times to get the length between them, as in
+  `trips.filter(qe.col("dropoff") - qe.col("pickup") > timedelta(minutes=5))`. It is a
+  `timedelta` in Python and a `duration` in Arrow, pandas and Polars. See
+  [lengths of time](semantics.md#lengths-of-time).
 - A cast rounds, as in SQL: 2.7 becomes 3 as an Int64. Polars, NumPy and pandas drop the
   digits and give 2. Pass `rounding="truncate"` for that. `try_cast()` gives null for a value
   that cannot be converted, where `cast()` raises an error.
@@ -110,7 +115,8 @@ See [Profile a query](profiling.md) for operator timings, memory use and executi
   `arg_max("price")` and `arg_min("price")`. See [Aggregates](semantics.md#aggregates).
 - Read `query.schema` (and `query.schema.names`) or call `query.explain()` to
   inspect a plan before execution. Call `collect()`, `to_arrow()`, `to_polars()`
-  or `stream()` to read results. Use `sink_parquet(path)` or
+  or `stream()` to read results, or `collect().rows()` for
+  [Python values](#read-rows-as-python-values). Use `sink_parquet(path)` or
   `write_parquet(path)` to write them to a file, and `sink_csv(path)` or
   `write_csv(path)`, with `delim=` and `header=`, to write CSV. A CSV file can be
   `"/dev/stdout"`, which gets the rows as they come.
@@ -132,6 +138,22 @@ Pass `memory_limit` to `collect()`, `to_arrow()`, `to_polars()` or `stream()`
 to override the session's query budget. Byte limits accept integers or strings
 such as `"64 MiB"`. Set `max_contexts=1` to run with one execution context.
 
+## Read rows as Python values
+
+For a few rows you need neither PyArrow nor Polars:
+
+```python
+--8<-- "examples/rows.py"
+```
+
+Each row is a tuple. A null is `None`, and the other values are those of Python, such as `Decimal`,
+`date`, `datetime`, `timedelta` and `bytes`. A list stays a list, a struct is a `dict`, and a map is a
+list of pairs. For many rows use `to_arrow()` or `to_polars()`: here every value becomes an object of
+its own, which takes more time and memory.
+
+Python's times have no nanoseconds, so a time that has some is an error. Cast the column to
+microseconds first, as in `.cast(qe.Type.timestamp("us"))`, or use Arrow.
+
 ## Runtimes, sessions and limits
 
 Importing `quixote` does not start any worker threads. The first top-level call
@@ -139,14 +161,26 @@ or `qe.Session()` creates one shared default `Runtime` sized to your machine
 (and container cgroup limits on Linux):
 
 - `cpu_threads`: the hardware threads that the process may use, which are two for each core on
-  many machines. With two CPU sockets, fewer are often faster, so try one for each core or less
+  many machines. It is the most that queries can use, and [a query can take
+  fewer](#how-many-threads-a-query-takes)
 - `io_threads`: `min(cpu_threads, 8)`. They read and write files. Each Arrow stream that a
   query reads has a thread of its own, so no other query needs the thread of one that waits
 - `memory_limit`: 80% of the memory of the machine, or of the container if that is less. How
   much of it is free at the moment does not matter. In a container below 480 MiB it is less,
   because Python and Arrow need room too: 96 MiB stay free, or half of the container
 - default `Session` `query_memory_limit`: `runtime.memory_limit // 4`. Most queries reserve
-  all of it while they run, also while a stream waits
+  all of it while they run, also while a stream waits. A query that is alone can get up to half
+
+**A query that is alone gets more.** When a quarter is not enough, a `collect()` or a query
+that writes a file or a table asks for more before it goes to disk or fails. It gets up to half of
+`runtime.memory_limit`, as long as no other query waits and a quarter stays free for the next one.
+The machine must also have enough free memory for three other processes with a query each, so
+beside large programs a query stays at its quarter. A stream stays at a quarter, and so does a query that
+reads from your own code. `result.profile.memory_limit` says what a query had in the end.
+
+A limit that you set stays exact: `qe.Session(query_memory_limit="2 GiB")` for a session, or
+`query.collect(memory_limit="2 GiB")` for one query. To go back to an exact quarter, pass
+`query_memory_limit=runtime.memory_limit // 4`.
 
 With these defaults, three or four large queries reserve all the memory that queries can
 have. The next query waits until one of them ends, even if it only looks up one row. If
@@ -159,6 +193,24 @@ reports = qe.Session(query_memory_limit=limit)
 
 Four large queries then reserve only a quarter of the memory. A query that needs more than
 its limit fails, or [writes to disk](#disk-spilling) if the runtime has a `spill_directory`.
+
+### How many threads a query takes
+
+All queries of a runtime share its `cpu_threads`. With 32 cores or fewer, a query takes all of
+them. On a larger machine, one query leaves some idle, and is faster for it:
+
+- **It takes at most one thread for each core.** With a second thread on each core, most queries
+  were slower there when we measured it. Several queries at once still use all threads.
+- **A small query takes fewer, but at least 32.** Each thread has to be woken and its groups have to
+  be merged at the end, so a query of a tenth of a second is slower with 192 threads than with 32.
+  Quixote estimates the work of a query over Parquet files or tables before it runs. If it cannot
+  know the work, for a stream for example, it takes one thread for each core.
+
+Only the cores that the process may use count, for example after `taskset` or in a container. A
+query that writes a file takes all threads, as it takes much work to encode the rows.
+
+The [profile](profiling.md) and `EXPLAIN ANALYZE` say how many threads a query took. To set the number
+yourself, pass `max_contexts` to `collect()`: it counts exactly.
 
 Set `QUIXOTE_CPU_THREADS`, `QUIXOTE_IO_THREADS`, `QUIXOTE_MEMORY_LIMIT` or
 `QUIXOTE_QUERY_MEMORY_LIMIT` before the first call to override those defaults.
@@ -205,7 +257,10 @@ threads. By default the runtime keeps up to a quarter of its `memory_limit` and
 at most 8 GiB.
 
 The memory goes back to the system when a query or its result needs the room,
-after about two seconds without use, and when the runtime closes. The runtime
+after about two seconds without use, and when the runtime closes. While queries
+go on, what none of them has needed for about ten seconds goes back. If the
+machine or its container has little memory left, the runtime keeps at most as
+much as is still free there, so that other programs get their share. It
 only keeps what still fits within `memory_limit` beside the memory that queries
 use and results hold, and no query fails or spills to disk because of it.
 `runtime.stats()["kept_bytes"]` shows how much is kept now. Pass
@@ -228,6 +283,8 @@ The runtime reserves addresses for this memory, far more than it can ever use:
 No memory stands behind them. Tools that show virtual memory, such as the `VSZ`
 column of `ps` or `VIRT` in `top`, count them all the same. Watch resident memory
 instead (`RSS` or `RES`). With `kept_memory_limit=0` the runtime reserves none.
+If the program crashes, neither these addresses nor the rows in them are in its
+core dump on Linux.
 
 ## Match rows by time
 
@@ -245,6 +302,30 @@ To aggregate all rows around a time instead of taking one, use `window_join`:
 
 ```python
 --8<-- "examples/window_join.py"
+```
+
+The range can also begin or end at a time that the row has itself, such as when an order was opened:
+
+```python
+--8<-- "examples/window_ends.py"
+```
+
+An aggregate there reads the rows of the other side only. To compare each of them with the left row itself, join the pairs with a condition and group them:
+
+```python
+--8<-- "examples/rows_in_a_range.py"
+```
+
+A quote or a level holds until the next one comes. `valid_at_start=True` also takes the one that was still valid when the range begins:
+
+```python
+--8<-- "examples/valid_at_start.py"
+```
+
+`time_mean()` counts each value for as long as it holds:
+
+```python
+--8<-- "examples/mean_over_time.py"
 ```
 
 `fill_gaps` adds the rows that are missing between the times of a series:

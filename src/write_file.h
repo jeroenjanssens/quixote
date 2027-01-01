@@ -17,6 +17,7 @@ class WriteFile {
   virtual void WriteMany(std::span<const std::span<const std::byte>>);
   virtual void Finish() = 0;
   virtual void RequestCancel() noexcept = 0;
+  virtual bool CallsApplication() const noexcept { return false; }
 };
 // What errors and profiles call a write, such as "Parquet" and "ParquetWrite.IO", which live as long as the program, and
 // whether the format can be written to a stream.

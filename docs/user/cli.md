@@ -44,8 +44,9 @@ messy files are read.
 | `--spill-dir DIR` | `QUIXOTE_SPILL_DIR` | a folder under `$TMPDIR`, removed at exit |
 
 `SIZE` is a number of bytes or a size such as `512MiB` or `8GB`. A query may
-use a quarter of it, and a sort, join or grouping that needs more writes
-temporary files to the spill folder. `--version` prints the version, and `--help` the options.
+use up to half of it while the computer has enough free memory, and otherwise a
+quarter. A sort, join or grouping that needs more writes temporary files to the
+spill folder. `--version` prints the version, and `--help` the options.
 
 ## Exit status
 

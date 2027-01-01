@@ -28,9 +28,15 @@ struct Column {
   bool ChargedTo(const QueryBudget&) const;
 };
 
-// Lazy per-dictionary metadata shared by filter and grouping paths.
+// Lazy per-dictionary metadata shared by filter, grouping, and join paths.
 struct DictionaryIdentity {
-  explicit DictionaryIdentity(std::pmr::memory_resource* resource) : canonical(resource) {}
+  explicit DictionaryIdentity(std::pmr::memory_resource* resource)
+      : id(NextId().fetch_add(1, std::memory_order_relaxed)), canonical(resource) {}
+  static std::atomic<uint64_t>& NextId() {
+    static std::atomic<uint64_t> next{1};
+    return next;
+  }
+  const uint64_t id;
   std::mutex mutex;
   std::atomic<bool> offsets_valid{false};
   // Packed lock-free empty-string summary: bit 34 = checked, bits 32..33 = count (0, 1, or 2 for >=2),
@@ -143,9 +149,10 @@ Table MakeTable(Schema schema, std::shared_ptr<BudgetResource> resource,
 // be null, metadata, and the name for the elements of a list say nothing about that.
 bool SameColumns(const Schema& to, const Schema& from);
 // Programs note other Arrow types for the same column: whether offsets have 64 bits, how the items of a list are called,
-// whether the keys of a map are sorted, or that a field inside is never null. This is the type for the values of both, and
+// whether the keys of a map are sorted, that a field inside is never null, or that the numbers of a BIGINT are lengths of
+// time. If only one says that, they are numbers, or with `keep_lengths` lengths. This is the type for the values of both, and
 // nothing if the types differ in anything else. It does not depend on their order.
-std::optional<Type> TypeForBoth(const Type& a, const Type& b);
+std::optional<Type> TypeForBoth(const Type& a, const Type& b, bool keep_lengths = false);
 // The table's leading columns under `schema`, with its names, metadata and null rules. The types must be the same but
 // for these. A null where `schema` allows none throws. No column data is copied.
 Table WithSchema(const Table& table, const Schema& schema);

@@ -10,6 +10,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "check.h"
@@ -83,6 +84,8 @@ const std::vector<Form>& Forms() {
       {"case with many branches", [](size_t n) { return "SELECT " + Join(n / 100 + 1, "", [n](size_t) { return "CASE" + Repeat(" WHEN false THEN 1", std::min<size_t>(n, 100)) + " ELSE "; }) + "1 % 0" + Repeat(" END", n / 100 + 1) + " FROM t WHERE k < 0"; }, 90},
       {"correlated comparison", [](size_t n) { return "SELECT k FROM t a WHERE a.k > (SELECT min(b.k) FROM t b WHERE b.k <> a.k" + Repeat(" + 1", n) + ")"; }, 100},
       {"conditions of an outer join", [](size_t n) { return "SELECT a.k FROM t a LEFT JOIN t b ON a.k < b.k" + Join(n, "", [](size_t i) { return " AND a.k + b.k <> " + std::to_string(i + 9); }); }, 1500},
+      {"conditions on one table of a left join", [](size_t n) { return "SELECT a.k FROM t a LEFT JOIN t b ON a.k = b.k" + Join(n, "", [](size_t i) { return " AND a.k <> " + std::to_string(i + 9); }); }, 5000},
+      {"conditions on one table of a full join", [](size_t n) { return "SELECT a.k FROM t a FULL JOIN t b ON a.k = b.k" + Join(n, "", [](size_t i) { return (i % 2 ? " AND a.k <> " : " AND b.k <> ") + std::to_string(i + 9); }); }, 5000},
       {"ordered aggregates", [](size_t n) { return "SELECT list(k ORDER BY k" + Repeat(" + 1", n) + ") FILTER (WHERE k" + Repeat(" + 1", n) + " > 0), median(k" + Repeat(" + 1", n) + ") FROM t"; }, 100},
       {"derived tables", [](size_t n) { return "SELECT k FROM " + Repeat("(SELECT k FROM ", n) + "t" + Repeat(") q", n); }, 20},
       {"union all", [](size_t n) { return Join(n + 1, " UNION ALL ", [](size_t) { return "SELECT k FROM t"; }); }, 100, 450},
@@ -125,6 +128,10 @@ const std::vector<Form>& FailingForms() {
       {"file of a parameter beside", [](size_t n) { return "SELECT 1" + Repeat(" + ?", 300) + " FROM " + Repeat("(SELECT * FROM ", n) + "read_parquet(?)" + Repeat(") q", n); }, 0},
       {"file of a parameter in with", [](size_t n) { return Repeat("WITH a AS (", n) + "SELECT * FROM read_parquet(?)" + Repeat(") SELECT * FROM a", n); }, 0},
       {"cast of a text", [](size_t n) { return "SELECT " + Repeat("abs(", n) + "CAST('x' AS BIGINT)" + Repeat(")", n) + " FROM t"; }, 0},
+      // Each level looks whether the error names its place.
+      {"type of an operand", [](size_t n) { return "SELECT " + Repeat("abs(", n) + "sqrt(DATE '2024-01-01')" + Repeat(")", n) + " FROM t"; }, 0},
+      {"type of the first term", [](size_t n) { return "SELECT max(sqrt(DATE '2024-01-01')" + Repeat(" + 1", n) + ") FROM t"; }, 0},
+      {"type of an operand of an aggregate", [](size_t n) { return "SELECT max(" + Repeat("-(", n) + "sqrt(DATE '2024-01-01')" + Repeat(")", n) + ") FROM t"; }, 0},
   };
   return forms;
 }
@@ -534,6 +541,16 @@ void SanchoTest(std::span<const size_t> sizes = kSizes) {
       {"keys in keys", [&](size_t n) { return "input c\n  key s : text\n  x : text\n\ntable r: each row of c\n  y = " + Repeat("c[", n) + "s" + Repeat("].x", n) + "\n"; }, 40, 200},
       {"times that read one another", [&](size_t n) { return row("x" + Join(n, "", [](size_t i) { return "\n  let a" + std::to_string(i) + " = " + (i ? "a" + std::to_string(i - 1) : "ts") + " - 1 s"; }) + "\n  z = last(t of s through a" + std::to_string(n - 1) + ").x"); }, 300, 700},
   }, run, sizes);
+  // Here a program is a number of files that use one another.
+  RunForms("sancho", {{"files that use one another", [](size_t n) { return std::to_string(n); }, 100}}, [&](const std::string& number) -> std::string {
+    const auto n = std::stoul(number);
+    std::map<std::string, std::string> files;
+    for (size_t i = 1; i <= n; ++i)
+      files["f" + std::to_string(i)] = i < n ? "use a" + std::to_string(i + 1) + " from \"f" + std::to_string(i + 1) + "\"\nlet a" + std::to_string(i) + " = a" + std::to_string(i + 1) : "let a" + number + " = 1";
+    try { (void)session.Sancho("use a1 from \"f1\"\n\n" + row("x * a1"), {}, {}, files).Collect(); }
+    catch (const EngineError& e) { return e.what(); }
+    return {};
+  }, sizes);
   // These are refused at every size, and only a stack that is too small for them would end the program.
   const auto refused = [&](const char* name, const std::function<std::string(size_t)>& program) {
     std::fprintf(stderr, "sancho, refused %s\n", name);
@@ -551,6 +568,11 @@ void SanchoTest(std::span<const size_t> sizes = kSizes) {
   refused("days after days of an unknown name", [&](size_t n) { return row("nope" + Repeat(" + 1 day", n)); });
   refused("midnights of an unknown name", [&](size_t n) { return row(Repeat("midnight(date(", n) + "nope" + Repeat(", \"UTC\"), \"UTC\")", n)); });
   refused("lookups before days that are too late", [&](size_t n) { return last("t of s before midnight(date(ts, \"UTC\")" + Repeat(" + 1 day", n) + ", \"UTC\")"); });
+  // Each of them is a shallow definition of its own, and all together say where a month begins.
+  refused("lookups before months that are too late", [&](size_t n) {
+    return input + "table m: each group of t by s, month = floor(date(ts, \"UTC\"), 1 month)\n  x = sum(x)\n\ntable r: each row of t\n  let a0 = floor(date(ts, \"UTC\"), 1 month)" +
+           Join(n, "", [](size_t i) { return "\n  let a" + std::to_string(i + 1) + " = a" + std::to_string(i) + " + 1 month"; }) + "\n  y = last(m of s before a" + std::to_string(n) + ").x\n";
+  });
   for (const auto* open : {"(", "- ", "max(", "t of (", "t of ", "last(t of s through ", "not ", "1 if x > 2 else ", "1 if ", "x in (", "x otherwise ", "x < ", "prior(", "max(history of ", "count(where ", "sum(x within (", "t[", "exists(t as o where ", "x ^ ", "x ^ -", "greatest(x, ", "concat(s, ", "round(", "midnight(date("})
     refused(open, [&](size_t n) { return row(Repeat(open, n)); });
 }
@@ -693,11 +715,11 @@ void DestroyStatementTest() {
 void DestroyProgramTest() {
   const auto plus = Repeat(" + 1", 900);
   sancho::Uses uses;
-  auto parsed = std::make_unique<sancho::Program>(sancho::Parse(
+  auto parsed = std::make_unique<sancho::Program>(sancho::Parse(sancho::Gather(
       "let many = 1" + plus + "\n\ninput t\n  ts : instant\n  x : float\n  define a = x" + plus + "\n\n" +
       "table f(T, v = x" + plus + "): each row of T where x > 1" + Repeat(" and x > 1", 900) + "\n  y = " + Repeat("not ", 450) + "v > 1\n\n" +
       "table r = f(t, " + Repeat("(", 400) + "x" + Repeat(" ^ 2)", 400) + ")\n\n" +
-      "table s: each row of t\n  y = max(history of x where x > 1" + Repeat(" or x > 2", 900) + ")\n  z = " + Repeat("1 if x > 2 else ", 450) + "2\n", uses));
+      "table s: each row of t\n  y = max(history of x where x > 1" + Repeat(" or x > 2", 900) + ")\n  z = " + Repeat("1 if x > 2 else ", 450) + "2\n", {}), uses));
   OnSmallStack([&] { parsed.reset(); }, detail::kFrameScale * 32 * 1024);
 }
 
@@ -775,33 +797,41 @@ void StackOfEachThreadTest() {
 }
 }  // namespace
 
-int main() {
+// The tests of one API, or all of them.
+int main(int argc, char** argv) {
+  const std::string_view part = argc > 1 ? argv[1] : "";
+  const auto runs = [&](std::string_view name) { return part.empty() || part == name; };
+  CHECK(runs("session") || runs("sancho") || runs("adbc"));
   detail::RowsWorthFiltering() = 1;  // Else the pass leaves small tables alone.
+  if (runs("session")) {
 #ifdef __GLIBC__
-  StackOfTheMainThreadTest();
+    StackOfTheMainThreadTest();
 #endif
-  OnSmallStack(StackLeftTest);
-  OnSmallStack(StackOfEachThreadTest, 4 * kSmallStack);
-  OnSmallStack(DestroyStatementTest, 4 * kSmallStack * 4);
-  OnSmallStack(DestroyProgramTest, 16 * kSmallStack);
-  OnSmallStack(ReleaseTest);
-  OnSmallStack(ReleaseWithoutMemoryTest);
+    OnSmallStack(StackLeftTest);
+    OnSmallStack(StackOfEachThreadTest, 4 * kSmallStack);
+    OnSmallStack(DestroyStatementTest, 4 * kSmallStack * 4);
+    OnSmallStack(DestroyProgramTest, 16 * kSmallStack);
+    OnSmallStack(ReleaseTest);
+    OnSmallStack(ReleaseWithoutMemoryTest);
 #ifdef __OPTIMIZE__
-  OnSmallStack(SessionTest);
+    OnSmallStack(SessionTest);
 #else
-  // The small stack is four times as large here, but the one of a user's thread is not.
-  OnSmallStack(SessionTest, 512 * 1024);
+    // The small stack is four times as large here, but the one of a user's thread is not.
+    OnSmallStack(SessionTest, 512 * 1024);
 #endif
-  OnSmallStack(CountedDepthTest, 16 * kSmallStack);
-  OnSmallStack(LateralChainTest, kLargeFrames ? kSmallStack : 2 * kSmallStack);
-  OnSmallStack(CastChainTest);
-  OnSmallStack(NestedExpressionTest);
-  OnSmallStack(LongUnionTest);
-  OnSmallStack(LongChainTest);
-  OnSmallStack([] { SanchoTest(); });
-  // A thread can get a larger stack than it has asked for. There the limits for depth and for work come first.
-  constexpr size_t kBelowTheLimit[] = {990};
-  if (!kLargeFrames) OnSmallStack([&] { SanchoTest(kBelowTheLimit); }, 4 * kSmallStack);
-  OnSmallStack(AdbcTest);
+    OnSmallStack(CountedDepthTest, 16 * kSmallStack);
+    OnSmallStack(LateralChainTest, kLargeFrames ? kSmallStack : 2 * kSmallStack);
+    OnSmallStack(CastChainTest);
+    OnSmallStack(NestedExpressionTest);
+    OnSmallStack(LongUnionTest);
+    OnSmallStack(LongChainTest);
+  }
+  if (runs("sancho")) {
+    OnSmallStack([] { SanchoTest(); });
+    // A thread can get a larger stack than it has asked for. There the limits for depth and for work come first.
+    constexpr size_t kBelowTheLimit[] = {990};
+    if (!kLargeFrames) OnSmallStack([&] { SanchoTest(kBelowTheLimit); }, 4 * kSmallStack);
+  }
+  if (runs("adbc")) OnSmallStack(AdbcTest);
   return 0;
 }

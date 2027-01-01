@@ -12,9 +12,9 @@
 #include <string_view>
 #include <utility>
 #include <variant>
-#include <variant>
 #include <vector>
 
+#include "file_scan_options.h"
 #include "quixote/sql.h"
 #include "quixote/value.h"
 #include "sink.h"
@@ -27,6 +27,15 @@ struct HostAggregate;
 struct HostFunction;
 struct HostTableFunction;
 struct UnreadColumn;
+class ScanPlan;
+
+// A registered in-memory table scanned through a ScanPlan (for example, keeping Arrow text/binary dictionaries),
+// materialized through the engine on demand when DML mutates it.
+struct RegisteredScan {
+  Schema schema;
+  std::shared_ptr<ScanPlan> plan;
+  uint64_t rows = 0;
+};
 
 std::string FoldAscii(std::string_view text);
 // Whether an optional component reads and writes files of this format, by its lower-case name.
@@ -48,22 +57,6 @@ struct OpenedFiles {
 };
 using OpenedFilesMap = std::map<std::pair<std::string, std::vector<std::string>>, std::shared_ptr<const OpenedFiles>>;
 
-// A named argument of read_csv(...): its lower-case name and its value, which is TRUE or FALSE, a whole number, a
-// text, a list of texts, or a struct of texts such as {'a': 'BIGINT'}.
-struct FileOption {
-  using Pairs = std::vector<std::pair<std::string, std::string>>;
-  std::string name;
-  std::variant<bool, int64_t, std::string, std::vector<std::string>, Pairs> value;
-  auto operator<=>(const FileOption&) const = default;
-};
-
-// The arguments of read_<format>(path, name => value) that have a name.
-struct FileScanOptions {
-  bool binary_as_string = false;  // See ParquetScanOptions.
-  std::vector<FileOption> options;  // Of read_csv, in the order given.
-  auto operator<=>(const FileScanOptions&) const = default;
-};
-
 // SQL access to one file format: read_<format>(...), COPY ... (FORMAT <format>)
 // and registered file tables. Optional components install them per session.
 struct FileFormatSqlHooks {
@@ -82,6 +75,9 @@ struct TableCatalogEntry {
   Table table;
   // The columns that the Arrow data had besides, or null. The table cannot be changed then.
   std::shared_ptr<const std::vector<UnreadColumn>> unread = {};
+  // Optional registered scan (for example, keeping Arrow text/binary dictionaries), or null.
+  // When set, `table` is empty with the same schema and materialized on demand for DML.
+  std::shared_ptr<const RegisteredScan> scan = {};
 };
 
 struct FileCatalogEntry {
@@ -289,7 +285,8 @@ class SessionCatalog {
   // Rows appended to a table take its schema: they may differ in which fields may be null and in metadata. A null
   // where the table allows none throws Invalid.
   DatabaseCatalog::IngestStatus Ingest(DatabaseCatalog& target, std::string schema, std::string name, Table data,
-                                       DatabaseCatalog::IngestMode mode, const std::function<bool()>& cancelled = {});
+                                       DatabaseCatalog::IngestMode mode, const std::function<bool()>& cancelled = {},
+                                       const std::function<Table(const RegisteredScan&)>& materialize_scan = {});
   DatabaseCatalog::RewriteStatus Rewrite(DatabaseCatalog& target, std::string_view schema, std::string_view name,
                                          uint64_t expected_version, Table replacement,
                                          const std::function<bool()>& cancelled = {});
@@ -373,7 +370,8 @@ struct CatalogAccess {
                                 const std::vector<std::string>& primary_key = {});
   // Session::RegisterTable and RegisterQuery with a declared key, in one step.
   static void RegisterWithKey(Session& session, std::string name, Table table, const std::vector<std::string>& primary_key,
-                              std::shared_ptr<const std::vector<UnreadColumn>> unread = {});
+                              std::shared_ptr<const std::vector<UnreadColumn>> unread = {},
+                              std::shared_ptr<const RegisteredScan> scan = {});
   static void RegisterWithKey(Session& session, std::string name, Query query, const std::vector<std::string>& primary_key);
   // A directory expands to its sorted "*.<format>" files; any other path is kept.
   static std::vector<std::string> ExpandFilePath(const std::string& path, std::string_view format,
